@@ -373,12 +373,15 @@ public class TaskService {
                     );
                 }
 
-                // Notify client for client task
-                if (saved.getClientId() != null && !saved.getClientId().isEmpty()) {
+                // Notify client ONLY for client-facing tasks (exclude internal staff filing/operational tasks)
+                boolean isInternalStaffTask = Boolean.TRUE.equals(saved.getIsInternal()) || 
+                                             "Incorporation".equalsIgnoreCase(saved.getCategory()) ||
+                                             (saved.getTitle() != null && saved.getTitle().toLowerCase().contains("incorporate "));
+                if (!isInternalStaffTask && saved.getClientId() != null && !saved.getClientId().isEmpty()) {
                     notificationService.sendNotification(
                             saved.getClientId(),
-                            "Task Raised: " + saved.getTicketNumber(),
-                            "A task '" + saved.getTitle() + "' has been logged for your company.",
+                            "Action Required: " + saved.getTitle(),
+                            "A new request has been updated for your company.",
                             "TASK_CREATED",
                             saved.getId(),
                             "Info",

@@ -932,7 +932,8 @@ public class MigratedEndpointsController {
     public ResponseEntity<List<Notification>> getNotifications(
             @RequestParam(required = false) String clientId,
             @RequestParam(required = false) String userId,
-            @RequestParam(required = false) String role) {
+            @RequestParam(required = false) String role,
+            @RequestParam(required = false) String email) {
         // Cleanup notifications older than 30 days (30L * 24 * 60 * 60 * 1000 = 2592000000L)
         try {
             long cutoff = System.currentTimeMillis() - 2592000000L;
@@ -947,38 +948,72 @@ public class MigratedEndpointsController {
         }
 
         String targetId = clientId != null && !clientId.isEmpty() ? clientId : userId;
+        boolean isExplicitClient = "client".equalsIgnoreCase(role);
+        String lowerTarget = targetId != null ? targetId.toLowerCase() : "";
+        boolean isAdminOrStaff = !isExplicitClient && ("admin".equalsIgnoreCase(role) || "staff".equalsIgnoreCase(role)
+                || lowerTarget.contains("admin") || lowerTarget.contains("staff") || lowerTarget.equals("all"));
+
+        if (!isAdminOrStaff && !isExplicitClient && targetId != null && !targetId.isEmpty()) {
+            Optional<User> uOpt = userRepository.findById(targetId);
+            if (uOpt.isEmpty() && targetId.contains("@") && encryptionUtils != null) {
+                try {
+                    String enc = encryptionUtils.encryptQueryable(targetId);
+                    if (enc != null) uOpt = userRepository.findByEmail(enc);
+                } catch (Exception ignored) {}
+            }
+            if (uOpt.isPresent() && uOpt.get().getRole() != null) {
+                String r = uOpt.get().getRole().toUpperCase();
+                if (r.contains("ADMIN") || r.contains("STAFF") || r.contains("SUPERADMIN")) {
+                    isAdminOrStaff = true;
+                }
+            }
+        }
+
         List<Notification> list;
-        if (targetId != null && !targetId.isEmpty()) {
+        if (isAdminOrStaff) {
             Set<String> targets = new HashSet<>();
             targets.add("all");
-            targets.add(targetId);
-            String lowerTarget = targetId.toLowerCase();
-            boolean isAdminOrStaff = "admin".equalsIgnoreCase(role) || "staff".equalsIgnoreCase(role)
-                    || lowerTarget.contains("admin") || lowerTarget.contains("staff") || lowerTarget.equals("all");
-            
-            if (!isAdminOrStaff) {
-                Optional<User> uOpt = userRepository.findById(targetId);
-                if (uOpt.isEmpty() && targetId.contains("@")) {
-                    uOpt = userRepository.findByEmail(targetId);
-                }
-                if (uOpt.isPresent() && uOpt.get().getRole() != null) {
-                    String r = uOpt.get().getRole().toUpperCase();
-                    if (r.contains("ADMIN") || r.contains("STAFF") || r.contains("SUPERADMIN")) {
-                        isAdminOrStaff = true;
-                    }
-                }
-            }
-
-            if (isAdminOrStaff) {
-                targets.add("admin");
-                targets.add("staff");
-                targets.add("staff-admin");
-            } else {
-                targets.add("client");
-            }
+            targets.add("admin");
+            targets.add("staff");
+            targets.add("staff-admin");
+            if (targetId != null && !targetId.isEmpty()) targets.add(targetId);
             list = notificationRepository.findByClientIdIn(targets);
+        } else if (targetId != null && !targetId.isEmpty()) {
+            Set<String> targets = new HashSet<>();
+            targets.add("all");
+            targets.add("client");
+            targets.add(targetId);
+            if (email != null && !email.trim().isEmpty()) {
+                targets.add(email.trim());
+                targets.add(email.trim().toLowerCase());
+            }
+            try {
+                Optional<User> uOpt = userRepository.findById(targetId);
+                if (uOpt.isPresent() && uOpt.get().getEmail() != null) {
+                    String uEmail = uOpt.get().getEmail();
+                    if (encryptionUtils != null && (uEmail.endsWith("=") || uEmail.length() > 40)) {
+                        try {
+                            String dec = encryptionUtils.decryptQueryable(uEmail);
+                            if (dec != null && dec.contains("@")) uEmail = dec;
+                        } catch (Exception ignored) {}
+                    }
+                    targets.add(uEmail);
+                    targets.add(uEmail.toLowerCase());
+                }
+            } catch (Exception ignored) {}
+
+            list = notificationRepository.findByClientIdIn(targets);
+            // Strict filter: Exclude any notification intended for admin/staff
+            list = list.stream().filter(n -> {
+                String cId = n.getClientId() != null ? n.getClientId().toLowerCase() : "";
+                return !cId.equals("admin") && !cId.equals("staff") && !cId.equals("staff-admin");
+            }).collect(Collectors.toList());
         } else {
-            list = notificationRepository.findAll();
+            if (isExplicitClient) {
+                list = Collections.emptyList();
+            } else {
+                list = notificationRepository.findAll();
+            }
         }
         // Sort by timestamp descending
         list.sort((a, b) -> Long.compare(b.getTimestamp() != null ? b.getTimestamp() : 0L, a.getTimestamp() != null ? a.getTimestamp() : 0L));
@@ -1757,8 +1792,10 @@ public class MigratedEndpointsController {
             return idB.compareTo(idA);
         });
 
-        // 1. Exclude approved/completed from active review queue unless includeAll=true
-        if (!includeAll) {
+        // 1. Exclude approved/completed from active review queue unless includeAll=true or tab is "all" or filtering by completed
+        boolean shouldIncludeApproved = includeAll || "all".equalsIgnoreCase(tab) ||
+                (statusFilter != null && (statusFilter.toLowerCase().contains("approved") || statusFilter.toLowerCase().contains("completed")));
+        if (!shouldIncludeApproved) {
             apps = apps.stream().filter(a -> {
                 String st = String.valueOf(a.getOrDefault("status", "")).toLowerCase();
                 return !st.contains("approved") && !st.contains("completed");

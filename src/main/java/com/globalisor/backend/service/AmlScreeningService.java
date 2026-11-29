@@ -297,6 +297,18 @@ public class AmlScreeningService {
                 recommendation = "Under Singapore ACRA / MAS guidelines: Politically Exposed Persons (PEPs) are NOT prohibited from registering a company. However, Mandatory Senior Management Approval is required before onboarding, and Enhanced Customer Due Diligence (EDD) must be conducted to establish Source of Wealth (SoW) and Source of Funds (SoF).";
                 summary = String.format("AML PEP ALERT: Politically Exposed Person (PEP) detected for '%s' (Confidence: %d%%, Source: %s, ID: %s). Requires Senior Management Approval & Enhanced Due Diligence (EDD).",
                         rawName, maxConf, top.getSource(), top.getRecordId());
+            } else if (top.getSource() != null && top.getSource().toUpperCase().contains("MAS")) {
+                isSanction = true;
+                riskLevel = "Critical";
+                actionRequired = "BLOCK_TRANSACTION";
+                boolean isPo = top.getPrograms() != null && top.getPrograms().stream().anyMatch(p -> p.toLowerCase().contains("prohibition"));
+                if (isPo) {
+                    recommendation = "CRITICAL DIRECTIVE: Direct match on MAS Register of Prohibition Orders. Under Singapore Law (SFA / FSMA / PSA), this individual is legally barred by the Monetary Authority of Singapore from acting as a director, manager, or substantial shareholder. Directorship appointment must be rejected immediately.";
+                    summary = String.format("MAS PROHIBITION ORDER (PO) DETECTED: '%s' is barred by the Monetary Authority of Singapore. Directorship or corporate appointment strictly prohibited.", rawName);
+                } else {
+                    recommendation = "CRITICAL DIRECTIVE: Direct match on MAS Investor Alert List (IAL). Entity or individual is flagged by the Monetary Authority of Singapore for suspected unauthorized or fraudulent financial activities. Onboarding / transaction must be halted for Senior Management & Compliance review.";
+                    summary = String.format("MAS INVESTOR ALERT (IAL) DETECTED: '%s' is listed on the Monetary Authority of Singapore Investor Alert List for unregulated/fraudulent activities.", rawName);
+                }
             } else {
                 isSanction = true;
                 riskLevel = maxConf >= 90 ? "Critical" : "High";

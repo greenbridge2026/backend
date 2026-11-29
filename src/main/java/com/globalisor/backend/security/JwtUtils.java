@@ -30,6 +30,17 @@ public class JwtUtils {
                 .compact();
     }
 
+    public String generateTokenFromEmail(String email) {
+        // Extended 7-day expiration for document submission magic links
+        long expirationTime = (new Date()).getTime() + ((long) jwtExpirationMs * 7L);
+        return Jwts.builder()
+                .setSubject(email)
+                .setIssuedAt(new Date())
+                .setExpiration(new Date(expirationTime))
+                .signWith(key(), SignatureAlgorithm.HS256)
+                .compact();
+    }
+
     private Key key() {
         return Keys.hmacShaKeyFor(Decoders.BASE64.decode(jwtSecret));
     }

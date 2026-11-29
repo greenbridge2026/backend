@@ -54,5 +54,18 @@ public class AcraEntity {
 
     private String postalCode;
 
+    @Builder.Default
+    private java.util.List<CorporateOfficer> officers = new java.util.ArrayList<>();
+
+    @Builder.Default
+    private java.util.List<Shareholder> shareholders = new java.util.ArrayList<>();
+
+    private String paidUpCapital;
+
+    private String issuedCapital;
+
+    @Builder.Default
+    private java.util.List<String> beneficialOwners = new java.util.ArrayList<>();
+
     private Date lastUpdated;
 }

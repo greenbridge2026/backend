@@ -93,6 +93,12 @@ public class AdminController {
     @Autowired(required = false)
     com.globalisor.backend.repository.EmailLogRepository emailLogRepository;
 
+    @Autowired(required = false)
+    private com.globalisor.backend.service.EmailService emailService;
+
+    @Autowired(required = false)
+    private com.globalisor.backend.security.JwtUtils jwtUtils;
+
     @GetMapping("/clients/{id}/services")
     public ResponseEntity<?> getClientServices(@PathVariable String id) {
         User user = userRepository.findAll().stream()
@@ -1111,6 +1117,31 @@ public class AdminController {
             }
         } catch (Exception e) {}
 
+        // 4. Send formal Step 2 Approval & ACRA Document Request Email with 1-Click Magic Link
+        if (emailService != null && clientEmail != null && !clientEmail.isEmpty()) {
+            try {
+                String magicToken = "";
+                if (jwtUtils != null) {
+                    magicToken = jwtUtils.generateTokenFromEmail(req.getUserId() != null ? req.getUserId() : clientEmail);
+                }
+                String plainPassword = clientOpt.isPresent() && clientOpt.get().getPlainPassword() != null 
+                        ? clientOpt.get().getPlainPassword() : "Glob-8822";
+                String appRef = req.getApplicationReferenceNo() != null ? req.getApplicationReferenceNo() : id;
+
+                emailService.sendApplicationApprovedDocumentRequestEmail(
+                        clientEmail,
+                        clientFullName,
+                        companyName,
+                        appRef,
+                        plainPassword,
+                        magicToken,
+                        req.getData()
+                );
+            } catch (Exception mailEx) {
+                System.err.println("Could not dispatch approval document request email: " + mailEx.getMessage());
+            }
+        }
+
         Map<String, Object> resp = new HashMap<>();
         resp.put("success", true);
         resp.put("message", "Application approved successfully, client activated, and staff task created.");
@@ -1342,6 +1373,53 @@ public class AdminController {
         resp.put("message", "Application marked as rejected / needs revision.");
         resp.put("requirement", req);
         return ResponseEntity.ok(resp);
+    }
+
+    @DeleteMapping({"/admin/applications/all", "/applications/all"})
+    public ResponseEntity<?> deleteAllApplications() {
+        long reqCount = requirementRepository.count();
+        long onbCount = onboardingRepository != null ? onboardingRepository.count() : 0;
+        requirementRepository.deleteAll();
+        if (onboardingRepository != null) {
+            onboardingRepository.deleteAll();
+        }
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "message", "All applications cleared successfully.",
+                "deletedRequirements", reqCount,
+                "deletedOnboardings", onbCount
+        ));
+    }
+
+    @DeleteMapping({"/admin/applications/{id}", "/applications/{id}"})
+    public ResponseEntity<?> deleteApplicationById(@PathVariable String id) {
+        boolean deleted = false;
+        Optional<Requirement> reqOpt = findRequirementFlexible(id);
+        if (reqOpt.isPresent()) {
+            String uId = reqOpt.get().getUserId();
+            requirementRepository.delete(reqOpt.get());
+            deleted = true;
+            if (uId != null && onboardingRepository != null) {
+                onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(uId).ifPresent(onboardingRepository::delete);
+            }
+        }
+
+        if (onboardingRepository != null) {
+            if (onboardingRepository.existsById(id)) {
+                onboardingRepository.deleteById(id);
+                deleted = true;
+            }
+            String cleanId = id.replace("APP-", "").replace("ONB-", "").trim();
+            if (!cleanId.isEmpty() && onboardingRepository.existsById(cleanId)) {
+                onboardingRepository.deleteById(cleanId);
+                deleted = true;
+            }
+        }
+
+        if (deleted) {
+            return ResponseEntity.ok(Map.of("success", true, "message", "Application " + id + " deleted successfully."));
+        }
+        return ResponseEntity.status(404).body(Map.of("success", false, "message", "Application not found."));
     }
 
     @PostMapping("/documents/request")

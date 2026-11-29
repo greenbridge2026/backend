@@ -1,0 +1,394 @@
+package com.globalisor.backend.service;
+
+import com.globalisor.backend.model.TenantConfig;
+import com.globalisor.backend.repository.TenantConfigRepository;
+import com.globalisor.backend.security.EncryptionUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import jakarta.annotation.PostConstruct;
+import java.util.*;
+
+@Service
+public class TenantConfigService {
+
+    private static final Logger logger = LoggerFactory.getLogger(TenantConfigService.class);
+    private static final String MASKED_SECRET = "••••••••";
+
+    @Autowired
+    private TenantConfigRepository tenantConfigRepository;
+
+    @Autowired
+    private EncryptionUtils encryptionUtils;
+
+    @Value("${mail.host:}")
+    private String defaultMailHost;
+
+    @Value("${mail.port:587}")
+    private int defaultMailPort;
+
+    @Value("${mail.username:}")
+    private String defaultMailUsername;
+
+    @Value("${mail.password:}")
+    private String defaultMailPassword;
+
+    @Value("${mail.from:info@smartcosec.co}")
+    private String defaultMailFrom;
+
+    @Value("${mail.from-name:Globalisor Corporate Services}")
+    private String defaultMailFromName;
+
+    @PostConstruct
+    public void init() {
+        try {
+            ensureDefaultTenantInitialized("globalisor");
+        } catch (Exception e) {
+            logger.warn("Failed to auto-seed default globalisor tenant: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Initializes default Globalisor tenant if not already present.
+     */
+    public TenantConfig ensureDefaultTenantInitialized(String tenantId) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
+
+        Optional<TenantConfig> existing = tenantConfigRepository.findByTenantId(normalizedId);
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+
+        logger.info("Initializing new tenant configuration for [{}] in database...", normalizedId);
+
+        TenantConfig.BrandingConfig branding = new TenantConfig.BrandingConfig();
+        branding.setBrandName("Globalisor Corporate Services");
+        branding.setPortalBaseUrl("http://localhost:5173");
+        branding.setSupportEmail("info@globalisor.com");
+        branding.setFooterText("SmartCoSec Multi-Tenant Corporate Management Software");
+
+        String encryptedDefaultPassword = null;
+        if (defaultMailPassword != null && !defaultMailPassword.trim().isEmpty()) {
+            try {
+                encryptedDefaultPassword = encryptionUtils.encryptStrong(defaultMailPassword.trim());
+            } catch (Exception e) {
+                logger.warn("Could not encrypt default mail password: {}", e.getMessage());
+            }
+        }
+
+        TenantConfig.EmailConfig emailConfig = new TenantConfig.EmailConfig();
+        emailConfig.setEnabled(true);
+        emailConfig.setSmtpHost(defaultMailHost != null && !defaultMailHost.isEmpty() ? defaultMailHost : "smtp.office365.com");
+        emailConfig.setSmtpPort(defaultMailPort > 0 ? defaultMailPort : 587);
+        emailConfig.setSmtpUsername(defaultMailUsername != null && !defaultMailUsername.isEmpty() ? defaultMailUsername : "info@globalisor.com");
+        emailConfig.setEncryptedSmtpPassword(encryptedDefaultPassword);
+        emailConfig.setFromEmail(defaultMailFrom != null && !defaultMailFrom.isEmpty() ? defaultMailFrom : "info@smartcosec.co");
+        emailConfig.setFromName(defaultMailFromName != null && !defaultMailFromName.isEmpty() ? defaultMailFromName : "Globalisor Corporate Services");
+
+        Map<String, String> defaultBank = new HashMap<>();
+        defaultBank.put("bankName", "DBS Bank Singapore");
+        defaultBank.put("accountName", "Globalisor Corporate Services Pte. Ltd.");
+        defaultBank.put("currency", "SGD");
+
+        TenantConfig.PaymentGatewayConfig paymentGateway = new TenantConfig.PaymentGatewayConfig();
+        paymentGateway.setEnabled(true);
+        paymentGateway.setProvider("WISE");
+        paymentGateway.setEnvironment("LIVE");
+        paymentGateway.setCurrency("SGD");
+        paymentGateway.setPaymentHandleUrl("https://wise.com/pay/me/globalisor");
+        paymentGateway.setBankDetails(defaultBank);
+
+        TenantConfig config = new TenantConfig();
+        config.setTenantId(normalizedId);
+        config.setTenantName("Globalisor Corporate Services");
+        config.setStatus("ACTIVE");
+        config.setBranding(branding);
+        config.setEmailConfig(emailConfig);
+        config.setPaymentGateway(paymentGateway);
+        config.setCreatedAt(new Date());
+        config.setUpdatedAt(new Date());
+
+        return tenantConfigRepository.save(config);
+    }
+
+    /**
+     * Retrieves decrypted configuration for internal service execution (Email sending, Wise API calls).
+     */
+    public TenantConfig getDecryptedConfig(String tenantId) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
+        TenantConfig config = ensureDefaultTenantInitialized(normalizedId);
+
+        TenantConfig decrypted = copyConfig(config);
+
+        if (decrypted.getEmailConfig() != null && decrypted.getEmailConfig().getEncryptedSmtpPassword() != null) {
+            try {
+                String plain = encryptionUtils.decryptStrong(decrypted.getEmailConfig().getEncryptedSmtpPassword());
+                decrypted.getEmailConfig().setEncryptedSmtpPassword(plain);
+            } catch (Exception e) {
+                logger.error("Failed to decrypt SMTP password for tenant [{}]: {}", normalizedId, e.getMessage());
+            }
+        }
+
+        if (decrypted.getPaymentGateway() != null) {
+            if (decrypted.getPaymentGateway().getEncryptedApiToken() != null) {
+                try {
+                    String plainToken = encryptionUtils.decryptStrong(decrypted.getPaymentGateway().getEncryptedApiToken());
+                    decrypted.getPaymentGateway().setEncryptedApiToken(plainToken);
+                } catch (Exception e) {
+                    logger.error("Failed to decrypt Wise API Token for tenant [{}]: {}", normalizedId, e.getMessage());
+                }
+            }
+
+            if (decrypted.getPaymentGateway().getEncryptedWebhookSecret() != null) {
+                try {
+                    String plainWebhook = encryptionUtils.decryptStrong(decrypted.getPaymentGateway().getEncryptedWebhookSecret());
+                    decrypted.getPaymentGateway().setEncryptedWebhookSecret(plainWebhook);
+                } catch (Exception e) {
+                    logger.error("Failed to decrypt Webhook secret for tenant [{}]: {}", normalizedId, e.getMessage());
+                }
+            }
+        }
+
+        return decrypted;
+    }
+
+    /**
+     * Retrieves masked configuration for safe display in Admin Web UI.
+     */
+    public TenantConfig getMaskedConfig(String tenantId) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
+        TenantConfig config = ensureDefaultTenantInitialized(normalizedId);
+
+        TenantConfig masked = copyConfig(config);
+
+        if (masked.getEmailConfig() != null && masked.getEmailConfig().getEncryptedSmtpPassword() != null && !masked.getEmailConfig().getEncryptedSmtpPassword().isEmpty()) {
+            masked.getEmailConfig().setEncryptedSmtpPassword(MASKED_SECRET);
+        }
+
+        if (masked.getPaymentGateway() != null) {
+            if (masked.getPaymentGateway().getEncryptedApiToken() != null && !masked.getPaymentGateway().getEncryptedApiToken().isEmpty()) {
+                masked.getPaymentGateway().setEncryptedApiToken(MASKED_SECRET);
+            }
+            if (masked.getPaymentGateway().getEncryptedWebhookSecret() != null && !masked.getPaymentGateway().getEncryptedWebhookSecret().isEmpty()) {
+                masked.getPaymentGateway().setEncryptedWebhookSecret(MASKED_SECRET);
+            }
+        }
+
+        return masked;
+    }
+
+    /**
+     * Saves or updates tenant config, securely encrypting any updated plaintext secrets.
+     */
+    public TenantConfig saveTenantConfig(String tenantId, TenantConfig updateRequest) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
+        TenantConfig existing = ensureDefaultTenantInitialized(normalizedId);
+
+        if (updateRequest.getTenantName() != null) existing.setTenantName(updateRequest.getTenantName());
+        if (updateRequest.getStatus() != null) existing.setStatus(updateRequest.getStatus());
+        if (updateRequest.getBranding() != null) existing.setBranding(updateRequest.getBranding());
+
+        // Update Email Config
+        if (updateRequest.getEmailConfig() != null) {
+            TenantConfig.EmailConfig newEmail = updateRequest.getEmailConfig();
+            TenantConfig.EmailConfig currentEmail = existing.getEmailConfig() != null ? existing.getEmailConfig() : new TenantConfig.EmailConfig();
+
+            currentEmail.setEnabled(newEmail.isEnabled());
+            if (newEmail.getSmtpHost() != null) currentEmail.setSmtpHost(newEmail.getSmtpHost());
+            if (newEmail.getSmtpPort() > 0) currentEmail.setSmtpPort(newEmail.getSmtpPort());
+            if (newEmail.getSmtpUsername() != null) currentEmail.setSmtpUsername(newEmail.getSmtpUsername());
+            if (newEmail.getFromEmail() != null) currentEmail.setFromEmail(newEmail.getFromEmail());
+            if (newEmail.getFromName() != null) currentEmail.setFromName(newEmail.getFromName());
+
+            // If a new password is provided (and not the masked string), encrypt it!
+            String submittedPassword = newEmail.getEncryptedSmtpPassword();
+            if (submittedPassword != null && !submittedPassword.trim().isEmpty() && !submittedPassword.equals(MASKED_SECRET)) {
+                currentEmail.setEncryptedSmtpPassword(encryptionUtils.encryptStrong(submittedPassword.trim()));
+                logger.info("Successfully encrypted new SMTP password for tenant [{}]", normalizedId);
+            }
+
+            existing.setEmailConfig(currentEmail);
+        }
+
+        // Update Payment Gateway Config
+        if (updateRequest.getPaymentGateway() != null) {
+            TenantConfig.PaymentGatewayConfig newPg = updateRequest.getPaymentGateway();
+            TenantConfig.PaymentGatewayConfig currentPg = existing.getPaymentGateway() != null ? existing.getPaymentGateway() : new TenantConfig.PaymentGatewayConfig();
+
+            currentPg.setEnabled(newPg.isEnabled());
+            if (newPg.getProvider() != null) currentPg.setProvider(newPg.getProvider());
+            if (newPg.getEnvironment() != null) currentPg.setEnvironment(newPg.getEnvironment());
+            if (newPg.getCurrency() != null) currentPg.setCurrency(newPg.getCurrency());
+            if (newPg.getBusinessProfileId() != null) currentPg.setBusinessProfileId(newPg.getBusinessProfileId());
+            if (newPg.getPaymentHandleUrl() != null) currentPg.setPaymentHandleUrl(newPg.getPaymentHandleUrl());
+            if (newPg.getPayNowUen() != null) currentPg.setPayNowUen(newPg.getPayNowUen());
+            if (newPg.getBankDetails() != null) currentPg.setBankDetails(newPg.getBankDetails());
+
+            // If a new API Token is submitted (and not the masked string), encrypt it!
+            String submittedToken = newPg.getEncryptedApiToken();
+            if (submittedToken != null && !submittedToken.trim().isEmpty() && !submittedToken.equals(MASKED_SECRET)) {
+                currentPg.setEncryptedApiToken(encryptionUtils.encryptStrong(submittedToken.trim()));
+                logger.info("Successfully encrypted new Wise API Token for tenant [{}]", normalizedId);
+            }
+
+            String submittedWebhook = newPg.getEncryptedWebhookSecret();
+            if (submittedWebhook != null && !submittedWebhook.trim().isEmpty() && !submittedWebhook.equals(MASKED_SECRET)) {
+                currentPg.setEncryptedWebhookSecret(encryptionUtils.encryptStrong(submittedWebhook.trim()));
+                logger.info("Successfully encrypted new Webhook Secret for tenant [{}]", normalizedId);
+            }
+
+            existing.setPaymentGateway(currentPg);
+        }
+
+        existing.setUpdatedAt(new Date());
+        TenantConfig saved = tenantConfigRepository.save(existing);
+        logger.info("Saved updated multi-tenant configuration for [{}] in MongoDB Atlas", normalizedId);
+        return getMaskedConfig(normalizedId);
+    }
+
+    /**
+     * Saves or updates tenant config from a flexible JSON Map payload.
+     */
+    public TenantConfig saveTenantConfigFromMap(String tenantId, Map<String, Object> payload) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
+        TenantConfig existing = ensureDefaultTenantInitialized(normalizedId);
+
+        if (payload.containsKey("tenantName") && payload.get("tenantName") != null) {
+            existing.setTenantName(payload.get("tenantName").toString());
+        }
+        if (payload.containsKey("status") && payload.get("status") != null) {
+            existing.setStatus(payload.get("status").toString());
+        }
+
+        if (payload.containsKey("branding") && payload.get("branding") instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> b = (Map<String, Object>) payload.get("branding");
+            TenantConfig.BrandingConfig branding = existing.getBranding() != null ? existing.getBranding() : new TenantConfig.BrandingConfig();
+            if (b.get("brandName") != null) branding.setBrandName(b.get("brandName").toString());
+            if (b.get("portalBaseUrl") != null) branding.setPortalBaseUrl(b.get("portalBaseUrl").toString());
+            if (b.get("supportEmail") != null) branding.setSupportEmail(b.get("supportEmail").toString());
+            if (b.get("footerText") != null) branding.setFooterText(b.get("footerText").toString());
+            if (b.get("logoUrl") != null) branding.setLogoUrl(b.get("logoUrl").toString());
+            existing.setBranding(branding);
+        }
+
+        if (payload.containsKey("emailConfig") && payload.get("emailConfig") instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> ec = (Map<String, Object>) payload.get("emailConfig");
+            TenantConfig.EmailConfig emailConfig = existing.getEmailConfig() != null ? existing.getEmailConfig() : new TenantConfig.EmailConfig();
+            if (ec.containsKey("enabled")) emailConfig.setEnabled(Boolean.parseBoolean(ec.get("enabled").toString()));
+            if (ec.get("smtpHost") != null) emailConfig.setSmtpHost(ec.get("smtpHost").toString());
+            if (ec.get("smtpPort") != null) emailConfig.setSmtpPort(Integer.parseInt(ec.get("smtpPort").toString()));
+            if (ec.get("smtpUsername") != null) emailConfig.setSmtpUsername(ec.get("smtpUsername").toString());
+            if (ec.get("fromEmail") != null) emailConfig.setFromEmail(ec.get("fromEmail").toString());
+            if (ec.get("fromName") != null) emailConfig.setFromName(ec.get("fromName").toString());
+
+            String submittedPass = ec.get("encryptedSmtpPassword") != null ? ec.get("encryptedSmtpPassword").toString() : null;
+            if (submittedPass != null && !submittedPass.trim().isEmpty() && !submittedPass.equals(MASKED_SECRET)) {
+                emailConfig.setEncryptedSmtpPassword(encryptionUtils.encryptStrong(submittedPass.trim()));
+                logger.info("Encrypted new SMTP password for tenant [{}]", normalizedId);
+            }
+            existing.setEmailConfig(emailConfig);
+        }
+
+        if (payload.containsKey("paymentGateway") && payload.get("paymentGateway") instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> pg = (Map<String, Object>) payload.get("paymentGateway");
+            TenantConfig.PaymentGatewayConfig paymentGateway = existing.getPaymentGateway() != null ? existing.getPaymentGateway() : new TenantConfig.PaymentGatewayConfig();
+            if (pg.containsKey("enabled")) paymentGateway.setEnabled(Boolean.parseBoolean(pg.get("enabled").toString()));
+            if (pg.get("provider") != null) paymentGateway.setProvider(pg.get("provider").toString());
+            if (pg.get("environment") != null) paymentGateway.setEnvironment(pg.get("environment").toString());
+            if (pg.get("currency") != null) paymentGateway.setCurrency(pg.get("currency").toString());
+            if (pg.get("businessProfileId") != null) paymentGateway.setBusinessProfileId(pg.get("businessProfileId").toString());
+            if (pg.get("paymentHandleUrl") != null) paymentGateway.setPaymentHandleUrl(pg.get("paymentHandleUrl").toString());
+            if (pg.get("payNowUen") != null) paymentGateway.setPayNowUen(pg.get("payNowUen").toString());
+            if (pg.get("bankDetails") instanceof Map) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> rawBank = (Map<String, Object>) pg.get("bankDetails");
+                Map<String, String> bank = new HashMap<>();
+                rawBank.forEach((k, v) -> bank.put(k, v != null ? v.toString() : ""));
+                paymentGateway.setBankDetails(bank);
+            }
+
+            String submittedToken = pg.get("encryptedApiToken") != null ? pg.get("encryptedApiToken").toString() : null;
+            if (submittedToken != null && !submittedToken.trim().isEmpty() && !submittedToken.equals(MASKED_SECRET)) {
+                paymentGateway.setEncryptedApiToken(encryptionUtils.encryptStrong(submittedToken.trim()));
+                logger.info("Encrypted new Wise API Token for tenant [{}]", normalizedId);
+            }
+
+            String submittedWebhook = pg.get("encryptedWebhookSecret") != null ? pg.get("encryptedWebhookSecret").toString() : null;
+            if (submittedWebhook != null && !submittedWebhook.trim().isEmpty() && !submittedWebhook.equals(MASKED_SECRET)) {
+                paymentGateway.setEncryptedWebhookSecret(encryptionUtils.encryptStrong(submittedWebhook.trim()));
+                logger.info("Encrypted new Webhook Secret for tenant [{}]", normalizedId);
+            }
+            existing.setPaymentGateway(paymentGateway);
+        }
+
+        existing.setUpdatedAt(new Date());
+        tenantConfigRepository.save(existing);
+        logger.info("Saved updated multi-tenant configuration for [{}] via Map payload", normalizedId);
+        return getMaskedConfig(normalizedId);
+    }
+
+    public List<TenantConfig> listAllTenantsMasked() {
+        List<TenantConfig> all = tenantConfigRepository.findAll();
+        List<TenantConfig> masked = new ArrayList<>();
+        for (TenantConfig c : all) {
+            masked.add(getMaskedConfig(c.getTenantId()));
+        }
+        return masked;
+    }
+
+    private TenantConfig copyConfig(TenantConfig source) {
+        if (source == null) return null;
+        TenantConfig copy = new TenantConfig();
+        copy.setId(source.getId());
+        copy.setTenantId(source.getTenantId());
+        copy.setTenantName(source.getTenantName());
+        copy.setStatus(source.getStatus());
+
+        if (source.getBranding() != null) {
+            TenantConfig.BrandingConfig b = new TenantConfig.BrandingConfig();
+            b.setBrandName(source.getBranding().getBrandName());
+            b.setPortalBaseUrl(source.getBranding().getPortalBaseUrl());
+            b.setSupportEmail(source.getBranding().getSupportEmail());
+            b.setFooterText(source.getBranding().getFooterText());
+            b.setLogoUrl(source.getBranding().getLogoUrl());
+            copy.setBranding(b);
+        }
+
+        if (source.getEmailConfig() != null) {
+            TenantConfig.EmailConfig e = new TenantConfig.EmailConfig();
+            e.setEnabled(source.getEmailConfig().isEnabled());
+            e.setSmtpHost(source.getEmailConfig().getSmtpHost());
+            e.setSmtpPort(source.getEmailConfig().getSmtpPort());
+            e.setSmtpUsername(source.getEmailConfig().getSmtpUsername());
+            e.setEncryptedSmtpPassword(source.getEmailConfig().getEncryptedSmtpPassword());
+            e.setFromEmail(source.getEmailConfig().getFromEmail());
+            e.setFromName(source.getEmailConfig().getFromName());
+            copy.setEmailConfig(e);
+        }
+
+        if (source.getPaymentGateway() != null) {
+            TenantConfig.PaymentGatewayConfig p = new TenantConfig.PaymentGatewayConfig();
+            p.setEnabled(source.getPaymentGateway().isEnabled());
+            p.setProvider(source.getPaymentGateway().getProvider());
+            p.setEnvironment(source.getPaymentGateway().getEnvironment());
+            p.setCurrency(source.getPaymentGateway().getCurrency());
+            p.setBusinessProfileId(source.getPaymentGateway().getBusinessProfileId());
+            p.setPaymentHandleUrl(source.getPaymentGateway().getPaymentHandleUrl());
+            p.setPayNowUen(source.getPaymentGateway().getPayNowUen());
+            p.setEncryptedApiToken(source.getPaymentGateway().getEncryptedApiToken());
+            p.setEncryptedWebhookSecret(source.getPaymentGateway().getEncryptedWebhookSecret());
+            p.setBankDetails(source.getPaymentGateway().getBankDetails() != null ? new HashMap<>(source.getPaymentGateway().getBankDetails()) : new HashMap<>());
+            copy.setPaymentGateway(p);
+        }
+
+        copy.setCreatedAt(source.getCreatedAt());
+        copy.setUpdatedAt(source.getUpdatedAt());
+        return copy;
+    }
+}

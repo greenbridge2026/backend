@@ -200,4 +200,47 @@ public class AuthController {
 
         return ResponseEntity.ok(new MessageResponse("User registered successfully!"));
     }
+
+    @GetMapping("/magic-login")
+    public ResponseEntity<?> magicLogin(@RequestParam("token") String token) {
+        if (!jwtUtils.validateJwtToken(token)) {
+            return ResponseEntity.status(401).body(new MessageResponse("Error: Invalid or expired magic login link."));
+        }
+        String subject = jwtUtils.getUserNameFromJwtToken(token);
+
+        User user = userRepository.findById(subject).orElse(null);
+        if (user == null && encryptionUtils != null) {
+            try {
+                String encEmail = encryptionUtils.encryptQueryable(subject);
+                if (encEmail != null) user = userRepository.findByEmail(encEmail).orElse(null);
+            } catch (Exception ignored) {}
+        }
+        if (user == null) {
+            user = userRepository.findByEmailIgnoreCase(subject).orElseGet(() -> userRepository.findByEmail(subject).orElse(null));
+        }
+        if (user == null) {
+            return ResponseEntity.status(404).body(new MessageResponse("Error: User account not found."));
+        }
+
+        try {
+            user.setLastLoginTime(System.currentTimeMillis());
+            user.setLastSeenTime(System.currentTimeMillis());
+            user.setOnlineStatus("ONLINE");
+            userRepository.save(user);
+        } catch (Exception ignored) {}
+
+        String role = user.getRole() != null ? user.getRole().toUpperCase() : "CLIENT";
+        if (role.startsWith("ROLE_")) role = role.substring(5);
+
+        String freshJwt = jwtUtils.generateTokenFromEmail(user.getEmail());
+
+        JwtResponse jwtResp = new JwtResponse(freshJwt,
+                user.getId(),
+                user.getEmail(),
+                user.getFirstName() != null ? user.getFirstName() : "",
+                user.getLastName() != null ? user.getLastName() : "",
+                role);
+
+        return ResponseEntity.ok(jwtResp);
+    }
 }

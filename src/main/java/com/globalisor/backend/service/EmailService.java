@@ -48,6 +48,9 @@ public class EmailService {
     @Autowired(required = false)
     private EmailLogRepository emailLogRepository;
 
+    @Autowired(required = false)
+    private TenantConfigService tenantConfigService;
+
     /**
      * Dispatches a formal incorporation acknowledgement email when a client submits an application.
      */
@@ -151,6 +154,72 @@ public class EmailService {
     }
 
     /**
+     * Formal Step 2 Email: Dispatches incorporation application approval & ACRA document collection request
+     * with 1-click magic link authentication for seamless document upload.
+     */
+    public boolean sendApplicationApprovedDocumentRequestEmail(
+            String recipientEmail,
+            String clientName,
+            String companyName,
+            String applicationRef,
+            String plainPassword,
+            String magicToken,
+            Map<String, Object> data
+    ) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+            logger.warn("Cannot send approval document request email: recipient email missing.");
+            return false;
+        }
+
+        String safeName = (clientName != null && !clientName.trim().isEmpty()) ? clientName.trim() : "Valued Client";
+        String safeCompany = (companyName != null && !companyName.trim().isEmpty()) ? companyName.trim() : "Your Company";
+        String safeRef = (applicationRef != null && !applicationRef.trim().isEmpty()) ? applicationRef.trim() : "APP-APPROVED";
+
+        String subject = "🎉 Application Approved: Required Documents for Singapore Incorporation [" + safeRef + " - " + safeCompany + "]";
+
+        String targetRedirect = "/client/portal.html?tab=onboarding";
+        String magicUploadUrl = portalBaseUrl + "/login.html?token=" + magicToken + "&redirect=" + targetRedirect;
+        String manualLoginUrl = portalBaseUrl + "/login.html";
+
+        String htmlBody = buildApprovedDocumentRequestHtml(safeName, safeCompany, safeRef, recipientEmail, plainPassword, magicUploadUrl, manualLoginUrl, data);
+        String textBody = buildApprovedDocumentRequestText(safeName, safeCompany, safeRef, recipientEmail, plainPassword, magicUploadUrl, manualLoginUrl, data);
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("applicationRef", safeRef);
+        metadata.put("companyName", safeCompany);
+        metadata.put("magicUploadUrl", magicUploadUrl);
+        metadata.put("approvalDate", new Date());
+
+        boolean dispatched = dispatchEmail(
+                recipientEmail.trim(),
+                safeName,
+                subject,
+                htmlBody,
+                textBody,
+                "APPLICATION_APPROVED_DOC_REQUEST",
+                safeRef,
+                metadata
+        );
+
+        // Also issue in-app notification to ensure omni-channel delivery
+        try {
+            notificationService.sendNotification(
+                    recipientEmail.trim(),
+                    "🎉 Application Approved: " + safeCompany,
+                    "Your incorporation application [" + safeRef + "] has been approved! Please upload your director/shareholder identity and address documents for ACRA lodgment.",
+                    "application_approved_doc_request",
+                    safeRef,
+                    "High",
+                    magicUploadUrl
+            );
+        } catch (Exception e) {
+            logger.debug("In-app notification skipped: {}", e.getMessage());
+        }
+
+        return dispatched;
+    }
+
+    /**
      * Core email dispatch pipeline: attempts SMTP delivery if configured, otherwise falls back to
      * structured console logging & MongoDB audit persistence.
      */
@@ -168,16 +237,49 @@ public class EmailService {
         String deliveryMethod = "CONSOLE_LOGGER";
         String errorMessage = null;
 
-        boolean isSmtpConfigured = mailHost != null && !mailHost.trim().isEmpty();
+        String resolvedTenant = (metadata != null && metadata.containsKey("tenantId") && metadata.get("tenantId") != null)
+                ? metadata.get("tenantId").toString() : "globalisor";
+
+        String host = mailHost;
+        int port = mailPort > 0 ? mailPort : 587;
+        String username = mailUsername;
+        String password = mailPassword;
+        String from = mailFrom;
+        String fromName = mailFromName;
+
+        if (tenantConfigService != null) {
+            try {
+                com.globalisor.backend.model.TenantConfig tenantConfig = tenantConfigService.getDecryptedConfig(resolvedTenant);
+                if (tenantConfig != null && tenantConfig.getEmailConfig() != null && tenantConfig.getEmailConfig().isEnabled()) {
+                    com.globalisor.backend.model.TenantConfig.EmailConfig ec = tenantConfig.getEmailConfig();
+                    if (ec.getSmtpHost() != null && !ec.getSmtpHost().trim().isEmpty()) {
+                        host = ec.getSmtpHost().trim();
+                        port = ec.getSmtpPort() > 0 ? ec.getSmtpPort() : 587;
+                        username = ec.getSmtpUsername();
+                        password = ec.getEncryptedSmtpPassword(); // Decrypted in-memory from DB
+                        if (ec.getFromEmail() != null && !ec.getFromEmail().trim().isEmpty()) {
+                            from = ec.getFromEmail().trim();
+                        }
+                        if (ec.getFromName() != null && !ec.getFromName().trim().isEmpty()) {
+                            fromName = ec.getFromName().trim();
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                logger.warn("Could not load dynamic tenant email config for [{}]: {}", resolvedTenant, e.getMessage());
+            }
+        }
+
+        boolean isSmtpConfigured = host != null && !host.trim().isEmpty();
 
         if (isSmtpConfigured) {
             try {
-                smtpSuccess = sendViaSmtp(recipientEmail, recipientName, subject, htmlBody, textBody);
+                smtpSuccess = sendViaSmtp(recipientEmail, recipientName, subject, htmlBody, textBody, host, port, username, password, from, fromName);
                 if (smtpSuccess) {
-                    deliveryMethod = "SMTP";
+                    deliveryMethod = "SMTP (" + host + ":" + port + " as " + from + ")";
                 }
             } catch (Exception ex) {
-                logger.warn("SMTP dispatch failed to {}: {}. Falling back to internal audit queue.", recipientEmail, ex.getMessage());
+                logger.warn("SMTP dispatch failed to {} via {}: {}. Falling back to internal audit queue.", recipientEmail, host, ex.getMessage());
                 errorMessage = ex.getMessage();
             }
         }
@@ -243,20 +345,26 @@ public class EmailService {
             String toName,
             String subject,
             String htmlBody,
-            String textBody
+            String textBody,
+            String host,
+            int port,
+            String username,
+            String password,
+            String from,
+            String fromName
     ) throws Exception {
         Socket socket = null;
         BufferedReader reader = null;
         BufferedWriter writer = null;
 
         try {
-            int port = mailPort > 0 ? mailPort : 587;
-            boolean useDirectSsl = (port == 465);
+            int targetPort = port > 0 ? port : 587;
+            boolean useDirectSsl = (targetPort == 465);
 
             if (useDirectSsl) {
-                socket = SSLSocketFactory.getDefault().createSocket(mailHost, port);
+                socket = SSLSocketFactory.getDefault().createSocket(host, targetPort);
             } else {
-                socket = new Socket(mailHost, port);
+                socket = new Socket(host, targetPort);
             }
             socket.setSoTimeout(10000);
 
@@ -271,12 +379,12 @@ public class EmailService {
             res = readSmtpResponse(reader);
 
             // STARTTLS if port 587
-            if (!useDirectSsl && port == 587) {
+            if (!useDirectSsl && targetPort == 587) {
                 sendSmtpCommand(writer, "STARTTLS");
                 res = readSmtpResponse(reader);
                 if (res.startsWith("220")) {
                     SSLSocket sslSocket = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
-                            .createSocket(socket, mailHost, port, true);
+                            .createSocket(socket, host, targetPort, true);
                     javax.net.ssl.SSLParameters sslParams = sslSocket.getSSLParameters();
                     sslParams.setEndpointIdentificationAlgorithm("HTTPS");
                     sslSocket.setSSLParameters(sslParams);
@@ -291,18 +399,18 @@ public class EmailService {
             }
 
             // AUTH LOGIN if credentials present
-            if (mailUsername != null && !mailUsername.trim().isEmpty() && mailPassword != null && !mailPassword.trim().isEmpty()) {
+            if (username != null && !username.trim().isEmpty() && password != null && !password.trim().isEmpty()) {
                 sendSmtpCommand(writer, "AUTH LOGIN");
                 res = readSmtpResponse(reader);
                 if (res.startsWith("334")) {
-                    sendSmtpCommand(writer, Base64.getEncoder().encodeToString(mailUsername.trim().getBytes(StandardCharsets.UTF_8)));
+                    sendSmtpCommand(writer, Base64.getEncoder().encodeToString(username.trim().getBytes(StandardCharsets.UTF_8)));
                     res = readSmtpResponse(reader);
                     if (res.startsWith("334")) {
-                        sendSmtpCommand(writer, Base64.getEncoder().encodeToString(mailPassword.trim().getBytes(StandardCharsets.UTF_8)));
+                        sendSmtpCommand(writer, Base64.getEncoder().encodeToString(password.trim().getBytes(StandardCharsets.UTF_8)));
                         res = readSmtpResponse(reader);
                         if (!res.startsWith("235")) {
                             if (res.contains("5.7.139") || res.contains("SmtpClientAuthentication is disabled")) {
-                                logger.error("[OUTLOOK_SMTP_AUTH_NOTICE] Microsoft 365 rejected authentication: Authenticated SMTP is currently disabled for tenant or mailbox {}. Please enable 'Authenticated SMTP' in Microsoft 365 Admin Center (Users -> Active users -> {} -> Mail -> Manage email apps -> Check 'Authenticated SMTP').", mailUsername, mailUsername);
+                                logger.error("[OUTLOOK_SMTP_AUTH_NOTICE] Microsoft 365 rejected authentication: Authenticated SMTP is currently disabled for tenant or mailbox {}. Please enable 'Authenticated SMTP' in Microsoft 365 Admin Center.", username);
                             }
                             throw new IOException("SMTP authentication failed: " + res);
                         }
@@ -311,7 +419,7 @@ public class EmailService {
             }
 
             // MAIL FROM
-            sendSmtpCommand(writer, "MAIL FROM:<" + mailFrom.trim() + ">");
+            sendSmtpCommand(writer, "MAIL FROM:<" + from.trim() + ">");
             res = readSmtpResponse(reader);
             if (!res.startsWith("250")) throw new IOException("MAIL FROM rejected: " + res);
 
@@ -328,7 +436,7 @@ public class EmailService {
             // MIME Header + Multipart Body
             String boundary = "===Boundary_" + System.currentTimeMillis() + "===";
             StringBuilder msg = new StringBuilder();
-            msg.append("From: ").append(mailFromName).append(" <").append(mailFrom).append(">\r\n");
+            msg.append("From: ").append(fromName != null ? fromName : "SmartCoSec").append(" <").append(from).append(">\r\n");
             msg.append("To: ").append(toName != null ? toName : toEmail).append(" <").append(toEmail).append(">\r\n");
             msg.append("Subject: =?UTF-8?B?").append(Base64.getEncoder().encodeToString(subject.getBytes(StandardCharsets.UTF_8))).append("?=\r\n");
             msg.append("Date: ").append(new SimpleDateFormat("EEE, d MMM yyyy HH:mm:ss Z", Locale.US).format(new Date())).append("\r\n");
@@ -621,6 +729,166 @@ public class EmailService {
                 "Login Email: " + email + "\n" +
                 (password != null && !password.isEmpty() ? "Password: " + password + "\n" : "") +
                 "\nBest regards,\nSmartCoSec Corporate Services";
+    }
+
+    private String buildApprovedDocumentRequestHtml(
+            String clientName,
+            String companyName,
+            String applicationRef,
+            String email,
+            String plainPassword,
+            String magicUploadUrl,
+            String manualLoginUrl,
+            Map<String, Object> data
+    ) {
+        String approvalDateStr = new SimpleDateFormat("dd MMM yyyy, hh:mm a 'SGT'").format(new Date());
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("<!DOCTYPE html>\n");
+        sb.append("<html lang=\"en\">\n");
+        sb.append("<head>\n");
+        sb.append("  <meta charset=\"UTF-8\">\n");
+        sb.append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n");
+        sb.append("  <title>Application Approved - Globalisor</title>\n");
+        sb.append("</head>\n");
+        sb.append("<body style=\"margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;\">\n");
+        sb.append("  <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color:#f1f5f9;padding:30px 15px;\">\n");
+        sb.append("    <tr>\n");
+        sb.append("      <td align=\"center\">\n");
+        sb.append("        <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:620px;background-color:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 4px 14px rgba(0,0,0,0.06);border:1px solid #e2e8f0;\">\n");
+        sb.append("          <tr>\n");
+        sb.append("            <td style=\"background:linear-gradient(135deg, #0f172a 0%, #1e3a8a 50%, #2563eb 100%);padding:36px 36px 30px 36px;color:#ffffff;\">\n");
+        sb.append("              <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\">\n");
+        sb.append("                <tr>\n");
+        sb.append("                  <td>\n");
+        sb.append("                    <div style=\"font-size:24px;font-weight:800;letter-spacing:-0.5px;\">Globalisor</div>\n");
+        sb.append("                    <div style=\"font-size:12px;opacity:0.9;margin-top:3px;text-transform:uppercase;letter-spacing:1px;font-weight:600;\">Singapore Corporate Services & Filing Agent</div>\n");
+        sb.append("                  </td>\n");
+        sb.append("                  <td align=\"right\">\n");
+        sb.append("                    <span style=\"display:inline-block;padding:6px 14px;background:#10b981;border-radius:20px;font-size:11px;font-weight:800;color:#ffffff;letter-spacing:0.5px;\">APPLICATION APPROVED</span>\n");
+        sb.append("                  </td>\n");
+        sb.append("                </tr>\n");
+        sb.append("              </table>\n");
+        sb.append("            </td>\n");
+        sb.append("          </tr>\n");
+        sb.append("          <tr>\n");
+        sb.append("            <td style=\"padding:32px 36px;\">\n");
+        sb.append("              <h2 style=\"margin:0 0 12px 0;font-size:20px;font-weight:700;color:#0f172a;\">Dear ").append(escapeHtml(clientName)).append(",</h2>\n");
+        sb.append("              <p style=\"font-size:14px;line-height:1.6;color:#334155;margin:0 0 20px 0;\">\n");
+        sb.append("                Great news! Your pre-registration application for <strong>").append(escapeHtml(companyName)).append("</strong> has been reviewed and <strong style=\"color:#10b981;\">officially approved</strong> by our corporate secretarial specialists.\n");
+        sb.append("              </p>\n");
+        sb.append("              <div style=\"background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:18px 20px;margin-bottom:24px;\">\n");
+        sb.append("                <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:13px;line-height:1.7;\">\n");
+        sb.append("                  <tr>\n");
+        sb.append("                    <td style=\"color:#64748b;width:45%;\">Application Reference:</td>\n");
+        sb.append("                    <td style=\"font-weight:700;color:#0f172a;\">").append(escapeHtml(applicationRef)).append("</td>\n");
+        sb.append("                  </tr>\n");
+        sb.append("                  <tr>\n");
+        sb.append("                    <td style=\"color:#64748b;\">Approved Company:</td>\n");
+        sb.append("                    <td style=\"font-weight:700;color:#2563eb;\">").append(escapeHtml(companyName)).append("</td>\n");
+        sb.append("                  </tr>\n");
+        sb.append("                  <tr>\n");
+        sb.append("                    <td style=\"color:#64748b;\">Approval Date:</td>\n");
+        sb.append("                    <td style=\"font-weight:600;color:#0f172a;\">").append(approvalDateStr).append("</td>\n");
+        sb.append("                  </tr>\n");
+        sb.append("                  <tr>\n");
+        sb.append("                    <td style=\"color:#64748b;\">Current Status:</td>\n");
+        sb.append("                    <td><span style=\"display:inline-block;padding:2px 8px;border-radius:6px;background:#fef3c7;color:#b45309;font-weight:700;font-size:11px;\">Action Required: Submit ACRA Documents</span></td>\n");
+        sb.append("                  </tr>\n");
+        sb.append("                </table>\n");
+        sb.append("              </div>\n");
+        sb.append("              <div style=\"margin-bottom:24px;\">\n");
+        sb.append("                <div style=\"font-size:14px;font-weight:700;color:#0f172a;margin-bottom:12px;\">Required ACRA Compliance Documents:</div>\n");
+        sb.append("                <p style=\"font-size:13px;line-height:1.5;color:#475569;margin-bottom:14px;\">Under the Singapore Companies Act and ACRA regulatory requirements, please provide the following verification documents to complete the official incorporation filing:</p>\n");
+        sb.append("                <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;line-height:1.6;color:#334155;\">\n");
+        sb.append("                  <tr>\n");
+        sb.append("                    <td style=\"vertical-align:top;width:28px;padding-bottom:12px;\"><span style=\"display:inline-block;width:20px;height:20px;background:#dbeafe;color:#2563eb;text-align:center;border-radius:50%;font-weight:bold;line-height:20px;font-size:11px;\">1</span></td>\n");
+        sb.append("                    <td style=\"padding-bottom:12px;\"><strong>Proof of Identity (Directors & Shareholders):</strong><br/><span style=\"color:#64748b;\">• Singapore Residents: Clear copy of NRIC (Front & Back)<br/>• Foreign Officers: Valid International Passport bio-data page (minimum 6 months validity)</span></td>\n");
+        sb.append("                  </tr>\n");
+        sb.append("                  <tr>\n");
+        sb.append("                    <td style=\"vertical-align:top;width:28px;padding-bottom:12px;\"><span style=\"display:inline-block;width:20px;height:20px;background:#dbeafe;color:#2563eb;text-align:center;border-radius:50%;font-weight:bold;line-height:20px;font-size:11px;\">2</span></td>\n");
+        sb.append("                    <td style=\"padding-bottom:12px;\"><strong>Proof of Residential Address:</strong><br/><span style=\"color:#64748b;\">• Recent Utility Bill, Bank/Credit Card Statement, or Government Letter (issued within the last 3 months in English)</span></td>\n");
+        sb.append("                  </tr>\n");
+        sb.append("                  <tr>\n");
+        sb.append("                    <td style=\"vertical-align:top;width:28px;padding-bottom:12px;\"><span style=\"display:inline-block;width:20px;height:20px;background:#dbeafe;color:#2563eb;text-align:center;border-radius:50%;font-weight:bold;line-height:20px;font-size:11px;\">3</span></td>\n");
+        sb.append("                    <td style=\"padding-bottom:12px;\"><strong>Director Consent & Statutory Documents:</strong><br/><span style=\"color:#64748b;\">• Consent to Act as Director (Form 45) & Company Constitution will be prepared for your digital review inside the portal.</span></td>\n");
+        sb.append("                  </tr>\n");
+        sb.append("                </table>\n");
+        sb.append("              </div>\n");
+        sb.append("              <div style=\"text-align:center;margin:32px 0 28px 0;\">\n");
+        sb.append("                <a href=\"").append(escapeHtml(magicUploadUrl)).append("\" style=\"display:inline-block;padding:14px 32px;background:linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;box-shadow:0 4px 12px rgba(37,99,235,0.3);letter-spacing:0.3px;\">Upload ACRA Documents (1-Click Login) &rarr;</a>\n");
+        sb.append("                <div style=\"font-size:11px;color:#94a3b8;margin-top:8px;\">Click above to securely open your portal without entering a password.</div>\n");
+        sb.append("              </div>\n");
+        sb.append("              <div style=\"background:#f1f5f9;border-left:4px solid #2563eb;padding:14px 16px;border-radius:0 8px 8px 0;margin-bottom:24px;\">\n");
+        sb.append("                <div style=\"font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;\">Manual Portal Login (Backup):</div>\n");
+        sb.append("                <div style=\"font-size:12px;color:#475569;margin-bottom:3px;\">Portal URL: <a href=\"").append(escapeHtml(manualLoginUrl)).append("\" style=\"color:#2563eb;text-decoration:none;\">").append(escapeHtml(manualLoginUrl)).append("</a></div>\n");
+        sb.append("                <div style=\"font-size:12px;color:#475569;margin-bottom:3px;\">Login Email: <strong>").append(escapeHtml(email)).append("</strong></div>\n");
+        if (plainPassword != null && !plainPassword.trim().isEmpty()) {
+            sb.append("                <div style=\"font-size:12px;color:#475569;\">Temporary Password: <code style=\"background:#e2e8f0;padding:2px 6px;border-radius:4px;font-weight:bold;color:#0f172a;\">").append(escapeHtml(plainPassword)).append("</code></div>\n");
+        }
+        sb.append("              </div>\n");
+        sb.append("              <p style=\"font-size:13px;line-height:1.6;color:#64748b;margin:0;padding-top:16px;border-top:1px solid #e2e8f0;\">\n");
+        sb.append("                Need assistance or have questions? Simply reply directly to this email or reach our dedicated corporate secretarial specialists at <a href=\"mailto:info@smartcosec.com\" style=\"color:#2563eb;text-decoration:none;\">info@smartcosec.com</a>.\n");
+        sb.append("              </p>\n");
+        sb.append("            </td>\n");
+        sb.append("          </tr>\n");
+        sb.append("          <tr>\n");
+        sb.append("            <td style=\"background:#f8fafc;padding:24px 36px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8;line-height:1.6;\">\n");
+        sb.append("              <div style=\"font-weight:700;color:#475569;margin-bottom:3px;font-size:12px;\">Globalisor Corporate Services</div>\n");
+        sb.append("              <div>ACRA Registered Filing Agent · Singapore Company Law & Corporate Governance</div>\n");
+        sb.append("              <div style=\"margin-top:10px;padding-top:8px;border-top:1px dashed #e2e8f0;color:#94a3b8;font-size:10.5px;\">\n");
+        sb.append("                Powered by <strong style=\"color:#64748b;\">SmartCoSec</strong> · Intelligent Corporate Secretarial Platform\n");
+        sb.append("              </div>\n");
+        sb.append("              <div style=\"margin-top:6px;\">&copy; ").append(Calendar.getInstance().get(Calendar.YEAR)).append(" Globalisor. All rights reserved.</div>\n");
+        sb.append("            </td>\n");
+        sb.append("          </tr>\n");
+        sb.append("        </table>\n");
+        sb.append("      </td>\n");
+        sb.append("    </tr>\n");
+        sb.append("  </table>\n");
+        sb.append("</body>\n");
+        sb.append("</html>\n");
+
+        return sb.toString();
+    }
+
+    private String buildApprovedDocumentRequestText(
+            String clientName,
+            String companyName,
+            String applicationRef,
+            String email,
+            String plainPassword,
+            String magicUploadUrl,
+            String manualLoginUrl,
+            Map<String, Object> data
+    ) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("GLOBALISOR - SINGAPORE CORPORATE SERVICES\n");
+        sb.append("=================================================================\n");
+        sb.append("APPLICATION APPROVED - ACRA DOCUMENTS REQUIRED\n");
+        sb.append("=================================================================\n\n");
+        sb.append("Dear ").append(clientName).append(",\n\n");
+        sb.append("Great news! Your pre-registration application for ").append(companyName).append(" has been approved.\n\n");
+        sb.append("APPLICATION DETAILS:\n");
+        sb.append("-----------------------------------------------------------------\n");
+        sb.append("Application Reference: ").append(applicationRef).append("\n");
+        sb.append("Approved Company:      ").append(companyName).append("\n");
+        sb.append("Current Status:        Action Required - Submit ACRA Documents\n\n");
+        sb.append("REQUIRED ACRA DOCUMENTS:\n");
+        sb.append("1. Identification Proof: Clear copy of NRIC (Front & Back) or Passport bio-page.\n");
+        sb.append("2. Proof of Residential Address: Utility bill, bank statement, or official letter (within 3 months).\n");
+        sb.append("3. Director Consent (Form 45) & Constitution: Ready for digital review inside your portal.\n\n");
+        sb.append("SECURE 1-CLICK UPLOAD LINK:\n");
+        sb.append(magicUploadUrl).append("\n\n");
+        sb.append("MANUAL LOGIN CREDENTIALS (BACKUP):\n");
+        sb.append("Portal URL: ").append(manualLoginUrl).append("\n");
+        sb.append("Email:      ").append(email).append("\n");
+        if (plainPassword != null && !plainPassword.trim().isEmpty()) {
+            sb.append("Password:   ").append(plainPassword).append("\n");
+        }
+        sb.append("\nNeed assistance? Contact info@smartcosec.com\n");
+        sb.append("Globalisor Corporate Services · Singapore Regulated Filing Agent\n");
+        return sb.toString();
     }
 
     private String escapeHtml(String input) {

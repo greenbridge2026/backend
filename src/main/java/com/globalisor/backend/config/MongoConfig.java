@@ -88,7 +88,8 @@ public class MongoConfig {
                     Notification.class,
                     Message.class,
                     MigrationJob.class,
-                    AcraEntity.class
+                    AcraEntity.class,
+                    MasInstitution.class
             );
 
             for (Class<?> entityClass : entityClasses) {

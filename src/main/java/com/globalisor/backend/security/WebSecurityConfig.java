@@ -100,6 +100,7 @@ public class WebSecurityConfig {
                         .requestMatchers("/api/admin/intelligence", "/api/admin/intelligence/**").permitAll()
                         .requestMatchers("/api/admin/aml", "/api/admin/aml/**").permitAll()
                         .requestMatchers("/api/admin/acra", "/api/admin/acra/**").permitAll()
+                        .requestMatchers("/api/mas", "/api/mas/**").permitAll()
                         .requestMatchers("/api/tasks", "/api/tasks/**").permitAll()
                         .requestMatchers("/api/staff", "/api/staff/**").permitAll()
                         .requestMatchers("/api/integrations", "/api/integrations/**").permitAll()

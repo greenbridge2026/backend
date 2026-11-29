@@ -442,7 +442,7 @@ public class ChatWebSocketHandler extends TextWebSocketHandler {
             String target = notification.getClientId();
             if ("all".equals(target)) {
                 broadcastAll(payload);
-            } else if ("admin".equals(target) || "staff".equals(target) || "support".equals(target)) {
+            } else if ("admin".equals(target) || "staff".equals(target) || "support".equals(target) || "staff-admin".equals(target)) {
                 broadcastToRole(payload, "admin", "staff");
             } else if (target != null && target.startsWith("chat_")) {
                 String remainder = target.substring("chat_".length());
