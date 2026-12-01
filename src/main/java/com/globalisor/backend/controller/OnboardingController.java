@@ -570,7 +570,7 @@ public class OnboardingController {
             String jsonPayload = mapper.writeValueAsString(requestBody);
 
             HttpClient client = HttpClient.newHttpClient();
-            String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + apiKey;
+            String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + apiKey;
             
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
@@ -618,61 +618,14 @@ public class OnboardingController {
         
         if (extracted == null) {
             extracted = new HashMap<>();
-            // Fallback to high-fidelity simulated OCR results
-            if ("nric".equals(docType) || "fin".equals(docType)) {
-                int randomId = 1000000 + new Random().nextInt(9000000);
-                String randomNric = "S" + randomId + "G";
-                extracted.put("fullName", "MOCK NAME " + randomId);
-                extracted.put("idNumber", randomNric);
-                extracted.put("nationality", "SINGAPOREAN");
-                extracted.put("gender", "Male");
-                extracted.put("dateOfBirth", "1980-01-01");
-                extracted.put("residentialAddress", "BLK 123 Ang Mo Kio Ave 4 #05-67, Singapore 560123");
-                extracted.put("email", "");
-                extracted.put("mobile", "");
-            } else if ("bizfile".equals(docType)) {
-                extracted.put("companyName", "GRAAS PTE. LTD.");
-                extracted.put("uen", "201538449N");
-                extracted.put("dateOfIncorporation", "2015-10-22");
-                extracted.put("registeredAddress", "8 CRAIG ROAD, #02-01, SINGAPORE 089668");
-                extracted.put("principalActivity", "DEVELOPMENT OF SOFTWARE AND APPLICATIONS (EXCEPT GAMES AND CYBERSECURITY) (62011)");
-                extracted.put("countryOfIncorporation", "Singapore");
-                extracted.put("companyType", "PRIVATE COMPANY LIMITED BY SHARES");
-                extracted.put("companyStatus", "LIVE COMPANY");
-                extracted.put("formerName", "SELLINALL PTE. LTD.");
-                extracted.put("dateOfChangeOfName", "2023-03-07");
-                extracted.put("secondaryActivity", "WHOLESALE OF COMPUTER SOFTWARE (EXCEPT GAMES AND CYBERSECURITY SOFTWARE) (46512)");
-                extracted.put("auditFirm", "GRANT THORNTON AUDIT LLP");
-                extracted.put("numberOfShares", 1998815);
-                extracted.put("shareCapitalAmount", 8297985.82);
-                extracted.put("totalShares", 1998815);
-                extracted.put("totalShareCapital", 8297985.82);
-                extracted.put("fye", "31 DEC");
-                extracted.put("currency", "SGD");
-            } else if ("passport".equals(docType)) {
-                int randomId = 1000000 + new Random().nextInt(9000000);
-                String randomPassport = "Z" + randomId + "P";
-                extracted.put("fullName", "MOCK FOREIGN SHAREHOLDER " + randomId);
-                extracted.put("idNumber", randomPassport);
-                extracted.put("nationality", "AMERICAN");
-                extracted.put("gender", "Female");
-                extracted.put("dateOfBirth", "1992-05-15");
-                extracted.put("residentialAddress", "456 Broadway, New York, NY 10013");
-                extracted.put("email", "");
-                extracted.put("mobile", "");
-                extracted.put("passportExpiry", "2032-12-31");
-            } else if ("ubo_nric".equals(docType)) {
-                int randomId = 1000000 + new Random().nextInt(9000000);
-                extracted.put("uboName", "MOCK UBO " + randomId);
-                extracted.put("uboIdNumber", "S" + randomId + "F");
-            } else if ("ubo_address_proof".equals(docType)) {
-                extracted.put("uboAddress", "12 MARINA BOULEVARD, #30-02, MBFC TOWER 3, SINGAPORE 018982");
-                extracted.put("email", "client.representative@graas.ai");
-                extracted.put("mobile", "+65 8765 4321");
-            }
+            extracted.put("ocrAvailable", false);
+            extracted.put("ocrMessage", "OCR service unavailable (GEMINI_API_KEY not configured or extraction failed). Please enter details manually.");
+            extracted.put("confidence", 0.0);
+        } else {
+            extracted.put("ocrAvailable", true);
+            extracted.put("confidence", 0.94);
         }
-        
-        extracted.put("confidence", 0.94);
+
         extracted.put("extractedAt", System.currentTimeMillis());
         return ResponseEntity.ok(extracted);
     }
