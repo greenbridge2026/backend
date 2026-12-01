@@ -1,6 +1,8 @@
 package com.globalisor.backend.service;
 
 import com.globalisor.backend.model.EmailLog;
+import com.globalisor.backend.model.Onboarding;
+import com.globalisor.backend.model.TenantConfig;
 import com.globalisor.backend.repository.EmailLogRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -154,6 +156,169 @@ public class EmailService {
         } catch (Exception e) {
             logger.warn("Failed to send notification for portal activation: {}", e.getMessage());
         }
+    }
+
+    /**
+     * Dispatches an itemized payment request email when management initiates pre-ACRA payment collection.
+     */
+    public boolean sendPaymentRequestEmail(
+            String recipientEmail,
+            String clientName,
+            String companyName,
+            String applicationRef,
+            String currency,
+            double totalAmount,
+            List<Onboarding.PaymentLineItem> items,
+            String dueDate,
+            String notes,
+            String invoiceId,
+            String tenantId
+    ) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+            logger.warn("Cannot send payment request email: recipient email is missing.");
+            return false;
+        }
+
+        String safeName = (clientName != null && !clientName.trim().isEmpty()) ? clientName.trim() : "Valued Client";
+        String safeCompany = (companyName != null && !companyName.trim().isEmpty()) ? companyName.trim() : "Your Company";
+        String safeRef = (applicationRef != null && !applicationRef.trim().isEmpty()) ? applicationRef.trim() : "APP-PENDING";
+        String safeCurrency = (currency != null && !currency.trim().isEmpty()) ? currency.trim() : "SGD";
+        String formattedTotal = String.format("%s %.2f", safeCurrency, totalAmount);
+        String billingUrl = portalBaseUrl + "/client/portal.html?tab=billing";
+
+        String safeTenantId = (tenantId != null && !tenantId.trim().isEmpty()) ? tenantId.trim() : "globalisor";
+        TenantConfig.PaymentGatewayConfig pg = null;
+        try {
+            if (tenantConfigService != null) {
+                TenantConfig tc = tenantConfigService.getMaskedConfig(safeTenantId);
+                if (tc != null) pg = tc.getPaymentGateway();
+            }
+        } catch (Exception e) {
+            logger.warn("Could not load tenant payment config for {}: {}", safeTenantId, e.getMessage());
+        }
+
+        String provider = (pg != null && pg.getProvider() != null && !pg.getProvider().trim().isEmpty())
+                ? pg.getProvider().trim().toUpperCase()
+                : "WISE";
+        String configuredPaymentUrl = (pg != null && pg.getPaymentHandleUrl() != null && !pg.getPaymentHandleUrl().trim().isEmpty())
+                ? pg.getPaymentHandleUrl().trim()
+                : "";
+        if (!configuredPaymentUrl.isEmpty() && (configuredPaymentUrl.contains("wise.com/pay") || configuredPaymentUrl.contains("wise-sandbox.com/pay"))) {
+            String sep = configuredPaymentUrl.contains("?") ? "&" : "?";
+            String encodedDesc = java.net.URLEncoder.encode(safeRef + " - " + safeCompany, StandardCharsets.UTF_8);
+            configuredPaymentUrl = configuredPaymentUrl + sep + "amount=" + String.format(Locale.US, "%.2f", totalAmount)
+                    + "&currency=" + java.net.URLEncoder.encode(safeCurrency, StandardCharsets.UTF_8)
+                    + "&description=" + encodedDesc;
+        }
+        String directPayUrl = !configuredPaymentUrl.isEmpty() ? configuredPaymentUrl : billingUrl;
+        String payNowUen = (pg != null && pg.getPayNowUen() != null) ? pg.getPayNowUen().trim() : "";
+        Map<String, String> bankDetails = (pg != null && pg.getBankDetails() != null) ? pg.getBankDetails() : Collections.emptyMap();
+
+        String subject = "Action Required: Payment Request for ACRA Registration [" + safeRef + " - " + safeCompany + "]";
+
+        StringBuilder rowsHtml = new StringBuilder();
+        StringBuilder rowsText = new StringBuilder();
+        if (items != null) {
+            for (Onboarding.PaymentLineItem it : items) {
+                String sName = it.getServiceName() != null ? it.getServiceName() : "Service";
+                String sDesc = it.getDescription() != null ? it.getDescription() : "";
+                String sAmt = String.format("%s %.2f", safeCurrency, it.getAmount() != null ? it.getAmount() : 0.0);
+                rowsHtml.append("<tr>")
+                        .append("<td style=\"padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;\">").append(sName).append("</td>")
+                        .append("<td style=\"padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#475569;\">").append(sDesc.isEmpty() ? "—" : sDesc).append("</td>")
+                        .append("<td style=\"padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;\">").append(sAmt).append("</td>")
+                        .append("</tr>");
+                rowsText.append(" - ").append(sName).append(": ").append(sAmt).append("\n");
+            }
+        }
+
+        StringBuilder paymentDetailsHtml = new StringBuilder();
+        StringBuilder paymentDetailsText = new StringBuilder();
+        paymentDetailsHtml.append("<div style=\"margin:18px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;\">")
+                .append("<div style=\"font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;color:#0f172a;margin-bottom:8px;\">Payment Details (").append(provider).append(")</div>")
+                .append("<div style=\"font-size:13px;color:#334155;line-height:1.7;\">");
+        paymentDetailsText.append("Payment Details (").append(provider).append("):\n");
+
+        if (!configuredPaymentUrl.isEmpty()) {
+            paymentDetailsHtml.append("<div><strong>Payment Link:</strong> <a href=\"").append(configuredPaymentUrl).append("\" style=\"color:#2563eb;word-break:break-all;\">").append(configuredPaymentUrl).append("</a></div>");
+            paymentDetailsText.append(" - Payment Link: ").append(configuredPaymentUrl).append("\n");
+        }
+        if (!payNowUen.isEmpty()) {
+            paymentDetailsHtml.append("<div><strong>PayNow UEN:</strong> ").append(payNowUen).append("</div>");
+            paymentDetailsText.append(" - PayNow UEN: ").append(payNowUen).append("\n");
+        }
+        for (Map.Entry<String, String> entry : bankDetails.entrySet()) {
+            if (entry.getValue() != null && !entry.getValue().trim().isEmpty()) {
+                String label = entry.getKey().replaceAll("([A-Z])", " $1").trim();
+                label = label.substring(0, 1).toUpperCase() + label.substring(1);
+                paymentDetailsHtml.append("<div><strong>").append(label).append(":</strong> ").append(entry.getValue().trim()).append("</div>");
+                paymentDetailsText.append(" - ").append(label).append(": ").append(entry.getValue().trim()).append("\n");
+            }
+        }
+        paymentDetailsHtml.append("</div></div>");
+
+        String notesBlock = (notes != null && !notes.trim().isEmpty())
+                ? "<p style=\"margin:16px 0;padding:12px 14px;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;color:#92400e;font-size:13px;\"><strong>Note:</strong> " + notes.trim() + "</p>"
+                : "";
+
+        String ctaLabel = !configuredPaymentUrl.isEmpty() ? ("Pay Now via " + provider) : "Open Billing &amp; Pay Now";
+
+        String htmlBody = "<div style=\"font-family:Inter,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;\">"
+                + "<div style=\"background:#0f172a;padding:24px 28px;color:#ffffff;\">"
+                + "<div style=\"font-size:12px;text-transform:uppercase;letter-spacing:1px;color:#93c5fd;font-weight:700;\">Pre-ACRA Registration Payment</div>"
+                + "<h2 style=\"margin:6px 0 0;font-size:20px;\">Payment Request: " + formattedTotal + "</h2>"
+                + "</div>"
+                + "<div style=\"padding:24px 28px;color:#334155;font-size:14px;line-height:1.6;\">"
+                + "<p>Dear " + safeName + ",</p>"
+                + "<p>Your incorporation application (<strong>" + safeRef + "</strong> — <strong>" + safeCompany + "</strong>) has been reviewed and is ready for official ACRA company registration once payment is completed.</p>"
+                + "<table style=\"width:100%;border-collapse:collapse;margin:18px 0;border:1px solid #e2e8f0;border-radius:8px;\">"
+                + "<thead><tr style=\"background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b;\">"
+                + "<th style=\"padding:10px 12px;text-align:left;\">Service</th>"
+                + "<th style=\"padding:10px 12px;text-align:left;\">Details</th>"
+                + "<th style=\"padding:10px 12px;text-align:right;\">Amount</th>"
+                + "</tr></thead>"
+                + "<tbody>" + rowsHtml + "</tbody>"
+                + "<tfoot><tr style=\"background:#f8fafc;\">"
+                + "<td colspan=\"2\" style=\"padding:12px;font-weight:700;color:#0f172a;\">Total Due" + (dueDate != null && !dueDate.isEmpty() ? " (Due by " + dueDate + ")" : "") + "</td>"
+                + "<td style=\"padding:12px;text-align:right;font-weight:800;font-size:16px;color:#2563eb;\">" + formattedTotal + "</td>"
+                + "</tr></tfoot>"
+                + "</table>"
+                + paymentDetailsHtml
+                + notesBlock
+                + "<p style=\"margin:24px 0;\">"
+                + "<a href=\"" + directPayUrl + "\" style=\"display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;\">" + ctaLabel + "</a>"
+                + (!configuredPaymentUrl.isEmpty() ? " &nbsp; <a href=\"" + billingUrl + "\" style=\"display:inline-block;background:#f1f5f9;color:#0f172a;text-decoration:none;font-weight:600;padding:12px 18px;border-radius:8px;\">View in Client Portal</a>" : "")
+                + "</p>"
+                + "<p style=\"font-size:12px;color:#64748b;\">Invoice Ref: " + (invoiceId != null ? invoiceId : safeRef) + "</p>"
+                + "</div></div>";
+
+        String textBody = "Dear " + safeName + ",\n\n"
+                + "Your incorporation application (" + safeRef + " - " + safeCompany + ") is ready for ACRA registration once payment is completed.\n\n"
+                + "Service Breakdown:\n" + rowsText
+                + "Total Due: " + formattedTotal + (dueDate != null && !dueDate.isEmpty() ? " (Due by " + dueDate + ")" : "") + "\n\n"
+                + paymentDetailsText + "\n"
+                + "Pay directly here: " + directPayUrl + "\n"
+                + "Client Portal Billing: " + billingUrl + "\n";
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("applicationRef", safeRef);
+        metadata.put("companyName", safeCompany);
+        metadata.put("invoiceId", invoiceId);
+        metadata.put("totalAmount", formattedTotal);
+        metadata.put("paymentProvider", provider);
+        metadata.put("paymentLink", directPayUrl);
+        metadata.put("tenantId", safeTenantId);
+
+        return dispatchEmail(
+                recipientEmail.trim(),
+                safeName,
+                subject,
+                htmlBody,
+                textBody,
+                "PAYMENT_REQUEST",
+                safeRef,
+                metadata
+        );
     }
 
     /**

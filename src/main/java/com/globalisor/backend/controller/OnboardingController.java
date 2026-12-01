@@ -7,7 +7,9 @@ import com.globalisor.backend.repository.OnboardingRepository;
 import com.globalisor.backend.repository.OnboardingConfigRepository;
 import com.globalisor.backend.repository.UserRepository;
 import com.globalisor.backend.repository.RequirementRepository;
+import com.globalisor.backend.repository.InvoiceRepository;
 import com.globalisor.backend.model.Requirement;
+import com.globalisor.backend.model.Invoice;
 import com.globalisor.backend.service.NotificationService;
 import com.globalisor.backend.service.EmailService;
 import com.globalisor.backend.websocket.ChatWebSocketHandler;
@@ -38,6 +40,7 @@ public class OnboardingController {
     @Autowired NotificationService notificationService;
     @Autowired ChatWebSocketHandler chatWebSocketHandler;
     @Autowired RequirementRepository requirementRepository;
+    @Autowired InvoiceRepository invoiceRepository;
 
     // GET all onboardings (admin)
     @GetMapping
@@ -489,6 +492,213 @@ public class OnboardingController {
         chatWebSocketHandler.broadcastEvent(event);
 
         return ResponseEntity.ok(Map.of("success", true, "message", "Portal activated successfully and credentials sent to client"));
+    }
+
+    // POST management payment gate decision before ACRA registration
+    @PostMapping("/{id}/payment-decision")
+    public ResponseEntity<?> setPaymentDecision(@PathVariable String id,
+                                                @RequestBody Map<String, Object> body) {
+        Optional<Onboarding> opt = onboardingRepository.findById(id);
+        if (opt.isEmpty()) return ResponseEntity.notFound().build();
+        Onboarding ob = opt.get();
+
+        String decision = String.valueOf(body.getOrDefault("decision", "")).trim().toUpperCase();
+        if (!"COLLECT_NOW".equals(decision) && !"COLLECT_LATER".equals(decision)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "decision must be COLLECT_NOW or COLLECT_LATER"));
+        }
+
+        String decidedBy = String.valueOf(body.getOrDefault("decidedBy", "Management"));
+        String notes = body.get("notes") != null ? String.valueOf(body.get("notes")) : "";
+        long now = System.currentTimeMillis();
+
+        if ("COLLECT_LATER".equals(decision)) {
+            ob.setPaymentDecision("COLLECT_LATER");
+            ob.setPaymentStatus("DEFERRED");
+            ob.setAcraFilingStatus("READY_FOR_ACRA");
+            ob.setPaymentNotes(notes);
+            ob.setPaymentDecidedBy(decidedBy);
+            ob.setPaymentDecidedAt(now);
+            ob.setUpdatedAt(now);
+            ob.getAuditLogs().add("Management (" + decidedBy + ") marked well-known client: Collect Payment Later (Cleared for ACRA filing) at " + new Date());
+            Onboarding saved = onboardingRepository.save(ob);
+            broadcastPaymentEvent(saved);
+            return ResponseEntity.ok(saved);
+        }
+
+        String currency = body.get("currency") != null ? String.valueOf(body.get("currency")).trim() : "SGD";
+        if (currency.isEmpty()) currency = "SGD";
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rawItems = body.get("items") instanceof List ? (List<Map<String, Object>>) body.get("items") : Collections.emptyList();
+        List<Onboarding.PaymentLineItem> obItems = new ArrayList<>();
+        List<Invoice.InvoiceLineItem> invItems = new ArrayList<>();
+        List<String> serviceNames = new ArrayList<>();
+        double totalAmount = 0.0;
+
+        for (Map<String, Object> raw : rawItems) {
+            String serviceName = raw.get("serviceName") != null ? String.valueOf(raw.get("serviceName")).trim() : "";
+            String desc = raw.get("description") != null ? String.valueOf(raw.get("description")).trim() : "";
+            double amt = 0.0;
+            if (raw.get("amount") != null) {
+                try {
+                    amt = Double.parseDouble(String.valueOf(raw.get("amount")));
+                } catch (NumberFormatException ignored) {}
+            }
+            if (serviceName.isEmpty() || amt <= 0) continue;
+
+            Onboarding.PaymentLineItem obItem = new Onboarding.PaymentLineItem();
+            obItem.setId(UUID.randomUUID().toString());
+            obItem.setServiceName(serviceName);
+            obItem.setDescription(desc);
+            obItem.setAmount(amt);
+            obItems.add(obItem);
+
+            Invoice.InvoiceLineItem invItem = new Invoice.InvoiceLineItem();
+            invItem.setServiceName(serviceName);
+            invItem.setDescription(desc);
+            invItem.setAmount(amt);
+            invItems.add(invItem);
+
+            serviceNames.add(serviceName);
+            totalAmount += amt;
+        }
+
+        if (obItems.isEmpty() || totalAmount <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Please configure at least one service with a positive amount."));
+        }
+
+        Invoice invoice = null;
+        if (ob.getPaymentInvoiceId() != null && !ob.getPaymentInvoiceId().isEmpty()) {
+            invoice = invoiceRepository.findById(ob.getPaymentInvoiceId()).orElse(null);
+        }
+        if (invoice == null || "Paid".equalsIgnoreCase(invoice.getStatus())) {
+            invoice = new Invoice();
+        }
+        invoice.setClientId(ob.getClientId());
+        invoice.setOnboardingId(ob.getId());
+        invoice.setCurrency(currency);
+        invoice.setTotalAmount(totalAmount);
+        invoice.setAmount(String.format("%s %.2f", currency, totalAmount));
+        invoice.setStatus("Pending");
+        invoice.setDate(java.time.LocalDate.now().toString());
+        String dueDate = body.get("dueDate") != null ? String.valueOf(body.get("dueDate")).trim() : "";
+        invoice.setDueDate(!dueDate.isEmpty() ? dueDate : java.time.LocalDate.now().plusDays(7).toString());
+        invoice.setDescription(String.join(", ", serviceNames));
+        invoice.setItems(invItems);
+        invoice.setNotes(notes);
+        invoice.setCreatedBy(decidedBy);
+        Invoice savedInvoice = invoiceRepository.save(invoice);
+
+        ob.setPaymentDecision("COLLECT_NOW");
+        ob.setPaymentStatus("PENDING");
+        ob.setAcraFilingStatus("AWAITING_PAYMENT");
+        ob.setPaymentCurrency(currency);
+        ob.setPaymentTotalAmount(totalAmount);
+        ob.setPaymentItems(obItems);
+        ob.setPaymentInvoiceId(savedInvoice.getId());
+        ob.setPaymentNotes(notes);
+        ob.setPaymentDecidedBy(decidedBy);
+        ob.setPaymentDecidedAt(now);
+        ob.setUpdatedAt(now);
+        ob.getAuditLogs().add("Management (" + decidedBy + ") configured pre-ACRA payment: " + String.format("%s %.2f", currency, totalAmount) + " (" + obItems.size() + " services) at " + new Date());
+        Onboarding saved = onboardingRepository.save(ob);
+
+        try {
+            notificationService.sendNotification(
+                    ob.getClientId(),
+                    "Payment Required Before ACRA Registration",
+                    "Your KYC & onboarding documents are approved. Please complete payment of " + String.format("%s %.2f", currency, totalAmount) + " in Billing & Invoices to proceed with ACRA company registration.",
+                    "billing",
+                    savedInvoice.getId(),
+                    "Action Required"
+            );
+        } catch (Exception ignored) {}
+
+        try {
+            String recipientEmail = ob.getClientEmail();
+            if ((recipientEmail == null || recipientEmail.trim().isEmpty()) && ob.getClientId() != null) {
+                recipientEmail = userRepository.findById(ob.getClientId()).map(User::getEmail).orElse(null);
+            }
+            if (recipientEmail != null && !recipientEmail.trim().isEmpty()) {
+                emailService.sendPaymentRequestEmail(
+                        recipientEmail,
+                        ob.getClientName(),
+                        "Company Incorporation",
+                        ob.getDisplayClientId(),
+                        currency,
+                        totalAmount,
+                        obItems,
+                        savedInvoice.getDueDate(),
+                        notes,
+                        savedInvoice.getId(),
+                        ob.getTenantId()
+                );
+            }
+        } catch (Exception ignored) {}
+
+        broadcastPaymentEvent(saved);
+        return ResponseEntity.ok(saved);
+    }
+
+    // POST confirm/complete payment (by client or staff/admin)
+    @PostMapping("/{id}/payment-confirm")
+    public ResponseEntity<?> confirmPayment(@PathVariable String id,
+                                            @RequestBody Map<String, Object> body) {
+        Optional<Onboarding> opt = onboardingRepository.findById(id);
+        if (opt.isEmpty()) return ResponseEntity.notFound().build();
+        Onboarding ob = opt.get();
+
+        String method = String.valueOf(body.getOrDefault("paymentMethod", "Online / Bank Transfer"));
+        String reference = String.valueOf(body.getOrDefault("paymentReference", ""));
+        String confirmedBy = String.valueOf(body.getOrDefault("confirmedBy", "Client"));
+        long now = System.currentTimeMillis();
+
+        ob.setPaymentStatus("PAID");
+        ob.setPaymentPaidAt(now);
+        ob.setPaymentMethod(method);
+        ob.setPaymentReference(reference);
+        ob.setAcraFilingStatus("READY_FOR_ACRA");
+        ob.setUpdatedAt(now);
+        ob.getAuditLogs().add("Payment confirmed (" + method + (reference.isEmpty() ? "" : " • Ref: " + reference) + ") by " + confirmedBy + " at " + new Date());
+
+        if (ob.getPaymentInvoiceId() != null && !ob.getPaymentInvoiceId().isEmpty()) {
+            invoiceRepository.findById(ob.getPaymentInvoiceId()).ifPresent(inv -> {
+                inv.setStatus("Paid");
+                inv.setPaidAt(now);
+                inv.setPaymentMethod(method);
+                inv.setPaymentReference(reference);
+                invoiceRepository.save(inv);
+            });
+        }
+
+        Onboarding saved = onboardingRepository.save(ob);
+
+        try {
+            notificationService.sendNotification(
+                    ob.getClientId(),
+                    "Payment Received — Ready for ACRA Filing",
+                    "Thank you! Your payment has been confirmed. Our team can now proceed with official ACRA company registration.",
+                    "billing",
+                    ob.getPaymentInvoiceId(),
+                    "Info"
+            );
+        } catch (Exception ignored) {}
+
+        broadcastPaymentEvent(saved);
+        return ResponseEntity.ok(saved);
+    }
+
+    private void broadcastPaymentEvent(Onboarding ob) {
+        try {
+            Map<String, Object> event = new HashMap<>();
+            event.put("type", "onboarding_payment_updated");
+            event.put("clientId", ob.getClientId());
+            event.put("onboardingId", ob.getId());
+            event.put("paymentDecision", ob.getPaymentDecision());
+            event.put("paymentStatus", ob.getPaymentStatus());
+            event.put("acraFilingStatus", ob.getAcraFilingStatus());
+            chatWebSocketHandler.broadcastEvent(event);
+        } catch (Exception ignored) {}
     }
 
     private Map<String, Object> callGeminiApi(String docType, String base64Data, String mimeType) {

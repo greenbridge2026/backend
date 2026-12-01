@@ -63,6 +63,30 @@ public class Onboarding {
     private Long createdAt = System.currentTimeMillis();
     private Long updatedAt = System.currentTimeMillis();
 
+    // Pre-ACRA Management Payment Gate
+    private String paymentDecision = "NOT_SET"; // NOT_SET, COLLECT_NOW, COLLECT_LATER
+    private String paymentStatus = "NOT_REQUIRED"; // NOT_REQUIRED, PENDING, PAID, DEFERRED
+    private String paymentCurrency = "SGD";
+    private Double paymentTotalAmount = 0.0;
+    private List<PaymentLineItem> paymentItems = new ArrayList<>();
+    private String paymentInvoiceId;
+    private String paymentNotes;
+    private String paymentDecidedBy;
+    private Long paymentDecidedAt;
+    private Long paymentPaidAt;
+    private String paymentMethod;
+    private String paymentReference;
+    private String acraFilingStatus = "PENDING_REVIEW"; // PENDING_REVIEW, AWAITING_PAYMENT, READY_FOR_ACRA, FILED_WITH_ACRA
+
+    @Data
+    @NoArgsConstructor
+    public static class PaymentLineItem {
+        private String id;
+        private String serviceName;
+        private String description;
+        private Double amount = 0.0;
+    }
+
     @Data
     @NoArgsConstructor
     public static class OnboardingStep {

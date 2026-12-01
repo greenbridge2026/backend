@@ -624,6 +624,7 @@ public class AdminController {
             item.put("updatedAt", req.getUpdatedAt());
             item.put("data", req.getData());
             item.put("sectionStatuses", req.getSectionStatuses());
+            putRequirementPaymentFields(item, req);
 
             if (client != null) {
                 item.put("clientName", ((client.getFirstName() != null ? client.getFirstName() : "") + " " + (client.getLastName() != null ? client.getLastName() : "")).trim());
@@ -910,6 +911,7 @@ public class AdminController {
             normalizeNamesData(reqData);
             res.put("data", reqData);
             res.put("sectionStatuses", req.getSectionStatuses());
+            putRequirementPaymentFields(res, req);
             
             if (req.getUserId() != null) {
                 userRepository.findById(req.getUserId()).ifPresent(u -> {
@@ -949,6 +951,7 @@ public class AdminController {
             res.put("assignedStaffName", "Unassigned");
             res.put("createdAt", ob.getCreatedAt());
             res.put("updatedAt", ob.getUpdatedAt());
+            putOnboardingPaymentFields(res, ob);
             
             Map<String, Object> synData = new HashMap<>();
             synData.put("journeyType", ob.getJourneyType());
@@ -968,6 +971,298 @@ public class AdminController {
         }
 
         return ResponseEntity.notFound().build();
+    }
+
+    private void putRequirementPaymentFields(Map<String, Object> map, Requirement req) {
+        map.put("paymentDecision", req.getPaymentDecision() != null ? req.getPaymentDecision() : "NOT_SET");
+        map.put("paymentStatus", req.getPaymentStatus() != null ? req.getPaymentStatus() : "NOT_REQUIRED");
+        map.put("paymentCurrency", req.getPaymentCurrency() != null ? req.getPaymentCurrency() : "SGD");
+        map.put("paymentTotalAmount", req.getPaymentTotalAmount() != null ? req.getPaymentTotalAmount() : 0.0);
+        map.put("paymentItems", req.getPaymentItems() != null ? req.getPaymentItems() : Collections.emptyList());
+        map.put("paymentInvoiceId", req.getPaymentInvoiceId());
+        map.put("paymentNotes", req.getPaymentNotes());
+        map.put("paymentDecidedBy", req.getPaymentDecidedBy());
+        map.put("paymentDecidedAt", req.getPaymentDecidedAt());
+        map.put("paymentPaidAt", req.getPaymentPaidAt());
+        map.put("paymentMethod", req.getPaymentMethod());
+        map.put("paymentReference", req.getPaymentReference());
+        map.put("acraFilingStatus", req.getAcraFilingStatus() != null ? req.getAcraFilingStatus() : "PENDING_REVIEW");
+    }
+
+    private void putOnboardingPaymentFields(Map<String, Object> map, Onboarding ob) {
+        map.put("paymentDecision", ob.getPaymentDecision() != null ? ob.getPaymentDecision() : "NOT_SET");
+        map.put("paymentStatus", ob.getPaymentStatus() != null ? ob.getPaymentStatus() : "NOT_REQUIRED");
+        map.put("paymentCurrency", ob.getPaymentCurrency() != null ? ob.getPaymentCurrency() : "SGD");
+        map.put("paymentTotalAmount", ob.getPaymentTotalAmount() != null ? ob.getPaymentTotalAmount() : 0.0);
+        map.put("paymentItems", ob.getPaymentItems() != null ? ob.getPaymentItems() : Collections.emptyList());
+        map.put("paymentInvoiceId", ob.getPaymentInvoiceId());
+        map.put("paymentNotes", ob.getPaymentNotes());
+        map.put("paymentDecidedBy", ob.getPaymentDecidedBy());
+        map.put("paymentDecidedAt", ob.getPaymentDecidedAt());
+        map.put("paymentPaidAt", ob.getPaymentPaidAt());
+        map.put("paymentMethod", ob.getPaymentMethod());
+        map.put("paymentReference", ob.getPaymentReference());
+        map.put("acraFilingStatus", ob.getAcraFilingStatus() != null ? ob.getAcraFilingStatus() : "PENDING_REVIEW");
+    }
+
+    @PostMapping({"/admin/applications/{id}/payment-decision", "/applications/{id}/payment-decision"})
+    public ResponseEntity<?> setApplicationPaymentDecision(@PathVariable String id,
+                                                           @RequestBody Map<String, Object> body) {
+        Optional<Requirement> reqOpt = requirementRepository.findById(id);
+        if (reqOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        Requirement req = reqOpt.get();
+
+        String decision = String.valueOf(body.getOrDefault("decision", "")).trim().toUpperCase();
+        if (!"COLLECT_NOW".equals(decision) && !"COLLECT_LATER".equals(decision)) {
+            return ResponseEntity.badRequest().body(Map.of("error", "decision must be COLLECT_NOW or COLLECT_LATER"));
+        }
+
+        String decidedBy = String.valueOf(body.getOrDefault("decidedBy", "Management"));
+        String notes = body.get("notes") != null ? String.valueOf(body.get("notes")) : "";
+        long now = System.currentTimeMillis();
+
+        if ("COLLECT_LATER".equals(decision)) {
+            req.setPaymentDecision("COLLECT_LATER");
+            req.setPaymentStatus("DEFERRED");
+            req.setAcraFilingStatus("READY_FOR_ACRA");
+            req.setPaymentNotes(notes);
+            req.setPaymentDecidedBy(decidedBy);
+            req.setPaymentDecidedAt(now);
+            req.setUpdatedAt(new Date());
+            Requirement saved = requirementRepository.save(req);
+
+            if (req.getUserId() != null) {
+                onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(req.getUserId()).ifPresent(ob -> {
+                    ob.setPaymentDecision("COLLECT_LATER");
+                    ob.setPaymentStatus("DEFERRED");
+                    ob.setAcraFilingStatus("READY_FOR_ACRA");
+                    ob.setPaymentNotes(notes);
+                    ob.setPaymentDecidedBy(decidedBy);
+                    ob.setPaymentDecidedAt(now);
+                    ob.setUpdatedAt(now);
+                    onboardingRepository.save(ob);
+                });
+            }
+
+            Map<String, Object> out = new HashMap<>();
+            out.put("id", saved.getId());
+            putRequirementPaymentFields(out, saved);
+            return ResponseEntity.ok(out);
+        }
+
+        String currency = body.get("currency") != null ? String.valueOf(body.get("currency")).trim() : "SGD";
+        if (currency.isEmpty()) currency = "SGD";
+
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rawItems = body.get("items") instanceof List ? (List<Map<String, Object>>) body.get("items") : Collections.emptyList();
+        List<Onboarding.PaymentLineItem> obItems = new ArrayList<>();
+        List<Invoice.InvoiceLineItem> invItems = new ArrayList<>();
+        List<String> serviceNames = new ArrayList<>();
+        double totalAmount = 0.0;
+
+        for (Map<String, Object> raw : rawItems) {
+            String serviceName = raw.get("serviceName") != null ? String.valueOf(raw.get("serviceName")).trim() : "";
+            String desc = raw.get("description") != null ? String.valueOf(raw.get("description")).trim() : "";
+            double amt = 0.0;
+            if (raw.get("amount") != null) {
+                try {
+                    amt = Double.parseDouble(String.valueOf(raw.get("amount")));
+                } catch (NumberFormatException ignored) {}
+            }
+            if (serviceName.isEmpty() || amt <= 0) continue;
+
+            Onboarding.PaymentLineItem obItem = new Onboarding.PaymentLineItem();
+            obItem.setId(UUID.randomUUID().toString());
+            obItem.setServiceName(serviceName);
+            obItem.setDescription(desc);
+            obItem.setAmount(amt);
+            obItems.add(obItem);
+
+            Invoice.InvoiceLineItem invItem = new Invoice.InvoiceLineItem();
+            invItem.setServiceName(serviceName);
+            invItem.setDescription(desc);
+            invItem.setAmount(amt);
+            invItems.add(invItem);
+
+            serviceNames.add(serviceName);
+            totalAmount += amt;
+        }
+
+        if (obItems.isEmpty() || totalAmount <= 0) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Please configure at least one service with a positive amount."));
+        }
+
+        Invoice invoice = null;
+        if (req.getPaymentInvoiceId() != null && !req.getPaymentInvoiceId().isEmpty()) {
+            invoice = invoiceRepository.findById(req.getPaymentInvoiceId()).orElse(null);
+        }
+        if (invoice == null || "Paid".equalsIgnoreCase(invoice.getStatus())) {
+            invoice = new Invoice();
+        }
+        invoice.setClientId(req.getUserId());
+        invoice.setRequirementId(req.getId());
+        invoice.setCurrency(currency);
+        invoice.setTotalAmount(totalAmount);
+        invoice.setAmount(String.format("%s %.2f", currency, totalAmount));
+        invoice.setStatus("Pending");
+        invoice.setDate(java.time.LocalDate.now().toString());
+        String dueDate = body.get("dueDate") != null ? String.valueOf(body.get("dueDate")).trim() : "";
+        invoice.setDueDate(!dueDate.isEmpty() ? dueDate : java.time.LocalDate.now().plusDays(7).toString());
+        invoice.setDescription(String.join(", ", serviceNames));
+        invoice.setItems(invItems);
+        invoice.setNotes(notes);
+        invoice.setCreatedBy(decidedBy);
+        Invoice savedInvoice = invoiceRepository.save(invoice);
+
+        req.setPaymentDecision("COLLECT_NOW");
+        req.setPaymentStatus("PENDING");
+        req.setAcraFilingStatus("AWAITING_PAYMENT");
+        req.setPaymentCurrency(currency);
+        req.setPaymentTotalAmount(totalAmount);
+        req.setPaymentItems(obItems);
+        req.setPaymentInvoiceId(savedInvoice.getId());
+        req.setPaymentNotes(notes);
+        req.setPaymentDecidedBy(decidedBy);
+        req.setPaymentDecidedAt(now);
+        req.setUpdatedAt(new Date());
+        Requirement saved = requirementRepository.save(req);
+
+        final String finalCurrency = currency;
+        final double finalTotal = totalAmount;
+        if (req.getUserId() != null) {
+            onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(req.getUserId()).ifPresent(ob -> {
+                ob.setPaymentDecision("COLLECT_NOW");
+                ob.setPaymentStatus("PENDING");
+                ob.setAcraFilingStatus("AWAITING_PAYMENT");
+                ob.setPaymentCurrency(finalCurrency);
+                ob.setPaymentTotalAmount(finalTotal);
+                ob.setPaymentItems(obItems);
+                ob.setPaymentInvoiceId(savedInvoice.getId());
+                ob.setPaymentNotes(notes);
+                ob.setPaymentDecidedBy(decidedBy);
+                ob.setPaymentDecidedAt(now);
+                ob.setUpdatedAt(now);
+                onboardingRepository.save(ob);
+            });
+            try {
+                notificationService.sendNotification(
+                        req.getUserId(),
+                        "Payment Required Before ACRA Registration",
+                        "Your application has been reviewed. Please complete payment of " + String.format("%s %.2f", currency, totalAmount) + " in Billing & Invoices to proceed with ACRA registration.",
+                        "billing",
+                        savedInvoice.getId(),
+                        "Action Required"
+                );
+            } catch (Exception ignored) {}
+        }
+
+        // Dispatch payment request email to client
+        try {
+            String recipientEmail = null;
+            String clientName = "Valued Client";
+            if (req.getUserId() != null) {
+                Optional<User> uOpt = userRepository.findById(req.getUserId());
+                if (uOpt.isPresent()) {
+                    User u = uOpt.get();
+                    recipientEmail = u.getEmail();
+                    String full = ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim();
+                    if (!full.isEmpty()) clientName = full;
+                }
+            }
+            if ((recipientEmail == null || recipientEmail.trim().isEmpty()) && req.getData() != null && req.getData().get("contact") instanceof Map) {
+                Map<?, ?> c = (Map<?, ?>) req.getData().get("contact");
+                if (c.get("email") != null) recipientEmail = String.valueOf(c.get("email"));
+                if ("Valued Client".equals(clientName) && c.get("firstName") != null) {
+                    clientName = String.valueOf(c.get("firstName")) + (c.get("lastName") != null ? " " + c.get("lastName") : "");
+                }
+            }
+            String companyName = "Singapore Pte Ltd";
+            if (req.getData() != null && req.getData().get("names") instanceof List && !((List<?>) req.getData().get("names")).isEmpty()) {
+                companyName = String.valueOf(((List<?>) req.getData().get("names")).get(0));
+            }
+            if (recipientEmail != null && !recipientEmail.trim().isEmpty()) {
+                emailService.sendPaymentRequestEmail(
+                        recipientEmail,
+                        clientName,
+                        companyName,
+                        resolveApplicationDisplayId(req),
+                        currency,
+                        totalAmount,
+                        obItems,
+                        savedInvoice.getDueDate(),
+                        notes,
+                        savedInvoice.getId(),
+                        req.getTenantId()
+                );
+            }
+        } catch (Exception ignored) {}
+
+        Map<String, Object> out = new HashMap<>();
+        out.put("id", saved.getId());
+        putRequirementPaymentFields(out, saved);
+        return ResponseEntity.ok(out);
+    }
+
+    @PostMapping({"/admin/applications/{id}/payment-confirm", "/applications/{id}/payment-confirm"})
+    public ResponseEntity<?> confirmApplicationPayment(@PathVariable String id,
+                                                       @RequestBody Map<String, Object> body) {
+        Optional<Requirement> reqOpt = requirementRepository.findById(id);
+        if (reqOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        Requirement req = reqOpt.get();
+
+        String method = String.valueOf(body.getOrDefault("paymentMethod", "Online / Bank Transfer"));
+        String reference = String.valueOf(body.getOrDefault("paymentReference", ""));
+        long now = System.currentTimeMillis();
+
+        req.setPaymentStatus("PAID");
+        req.setPaymentPaidAt(now);
+        req.setPaymentMethod(method);
+        req.setPaymentReference(reference);
+        req.setAcraFilingStatus("READY_FOR_ACRA");
+        req.setUpdatedAt(new Date());
+
+        if (req.getPaymentInvoiceId() != null && !req.getPaymentInvoiceId().isEmpty()) {
+            invoiceRepository.findById(req.getPaymentInvoiceId()).ifPresent(inv -> {
+                inv.setStatus("Paid");
+                inv.setPaidAt(now);
+                inv.setPaymentMethod(method);
+                inv.setPaymentReference(reference);
+                invoiceRepository.save(inv);
+            });
+        }
+
+        Requirement saved = requirementRepository.save(req);
+
+        if (req.getUserId() != null) {
+            onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(req.getUserId()).ifPresent(ob -> {
+                ob.setPaymentStatus("PAID");
+                ob.setPaymentPaidAt(now);
+                ob.setPaymentMethod(method);
+                ob.setPaymentReference(reference);
+                ob.setAcraFilingStatus("READY_FOR_ACRA");
+                ob.setUpdatedAt(now);
+                onboardingRepository.save(ob);
+            });
+            try {
+                notificationService.sendNotification(
+                        req.getUserId(),
+                        "Payment Received — Ready for ACRA Filing",
+                        "Thank you! Your payment has been confirmed. Our team can now proceed with official ACRA company registration.",
+                        "billing",
+                        req.getPaymentInvoiceId(),
+                        "Info"
+                );
+            } catch (Exception ignored) {}
+        }
+
+        Map<String, Object> out = new HashMap<>();
+        out.put("id", saved.getId());
+        putRequirementPaymentFields(out, saved);
+        return ResponseEntity.ok(out);
     }
 
     @GetMapping({"/admin/applications/{id}/emails", "/applications/{id}/emails"})
