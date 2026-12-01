@@ -569,33 +569,49 @@ public class OnboardingController {
             ObjectMapper mapper = new ObjectMapper();
             String jsonPayload = mapper.writeValueAsString(requestBody);
 
-            HttpClient client = HttpClient.newHttpClient();
-            String url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=" + apiKey;
-            
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonPayload))
+            HttpClient client = HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(10))
                     .build();
+            List<String> candidateModels = Arrays.asList(
+                    "gemini-flash-latest",
+                    "gemini-flash-lite-latest",
+                    "gemini-3.8-flash",
+                    "gemini-3.7-flash",
+                    "gemini-3.5-flash"
+            );
+            for (String modelName : candidateModels) {
+                try {
+                    String url = "https://generativelanguage.googleapis.com/v1beta/models/" + modelName + ":generateContent?key=" + apiKey;
 
-            HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
-            if (response.statusCode() == 200) {
-                String responseBody = response.body();
-                JsonNode root = mapper.readTree(responseBody);
-                JsonNode textNode = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
-                if (!textNode.isMissingNode()) {
-                    String extractedJsonText = textNode.asText();
-                    @SuppressWarnings("unchecked")
-                    Map<String, Object> result = mapper.readValue(extractedJsonText, Map.class);
-                    
-                    if ("nric".equals(docType) || "fin".equals(docType)) {
-                        result.put("email", "");
-                        result.put("mobile", "");
+                    HttpRequest request = HttpRequest.newBuilder()
+                            .uri(URI.create(url))
+                            .timeout(java.time.Duration.ofSeconds(15))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(jsonPayload))
+                            .build();
+
+                    HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                    if (response.statusCode() == 200) {
+                        String responseBody = response.body();
+                        JsonNode root = mapper.readTree(responseBody);
+                        JsonNode textNode = root.path("candidates").path(0).path("content").path("parts").path(0).path("text");
+                        if (!textNode.isMissingNode()) {
+                            String extractedJsonText = textNode.asText();
+                            @SuppressWarnings("unchecked")
+                            Map<String, Object> result = mapper.readValue(extractedJsonText, Map.class);
+
+                            if ("nric".equals(docType) || "fin".equals(docType)) {
+                                result.put("email", "");
+                                result.put("mobile", "");
+                            }
+                            return result;
+                        }
+                    } else {
+                        System.err.println("[Gemini API Error] model=" + modelName + " status=" + response.statusCode() + ", body=" + response.body());
                     }
-                    return result;
+                } catch (Exception modelEx) {
+                    System.err.println("[Gemini API Exception] model=" + modelName + " error=" + modelEx.getMessage());
                 }
-            } else {
-                System.err.println("[Gemini API Error] status code: " + response.statusCode() + ", body: " + response.body());
             }
         } catch (Exception e) {
             System.err.println("[Gemini API Exception] Error calling Gemini: " + e.getMessage());
