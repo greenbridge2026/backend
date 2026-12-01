@@ -1384,16 +1384,32 @@ public class AdminController {
 
     @DeleteMapping({"/admin/applications/all", "/applications/all"})
     public ResponseEntity<?> deleteAllApplications() {
-        long reqCount = requirementRepository.count();
-        long onbCount = onboardingRepository != null ? onboardingRepository.count() : 0;
-        requirementRepository.deleteAll();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        List<Requirement> toDeleteReqs = requirementRepository.findAll().stream()
+                .filter(r -> TenantContext.matchesTenant(r.getTenantId(), activeTenant))
+                .filter(r -> {
+                    String st = r.getStatus() != null ? r.getStatus().toLowerCase() : "";
+                    return !st.contains("approved") && !st.contains("completed") && !st.contains("verified");
+                })
+                .collect(Collectors.toList());
+        requirementRepository.deleteAll(toDeleteReqs);
+
+        long onbCount = 0;
         if (onboardingRepository != null) {
-            onboardingRepository.deleteAll();
+            List<Onboarding> toDeleteOnb = onboardingRepository.findAll().stream()
+                    .filter(o -> TenantContext.matchesTenant(o.getTenantId(), activeTenant))
+                    .filter(o -> {
+                        String st = o.getStatus() != null ? o.getStatus().toLowerCase() : "";
+                        return !st.contains("approved") && !st.contains("completed") && !st.contains("in_progress");
+                    })
+                    .collect(Collectors.toList());
+            onbCount = toDeleteOnb.size();
+            onboardingRepository.deleteAll(toDeleteOnb);
         }
         return ResponseEntity.ok(Map.of(
                 "success", true,
-                "message", "All applications cleared successfully.",
-                "deletedRequirements", reqCount,
+                "message", "Pending/rejected applications for tenant '" + activeTenant + "' cleared safely (approved companies preserved).",
+                "deletedRequirements", toDeleteReqs.size(),
                 "deletedOnboardings", onbCount
         ));
     }
