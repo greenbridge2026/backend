@@ -22,6 +22,8 @@ public class Requirement {
     private String status = "pending";
     @Indexed
     private String applicationReferenceNo;
+    @Indexed
+    private String tenantId = "globalisor";
     private String staff = "Unassigned";
     @Indexed
     private String assignedStaffId;

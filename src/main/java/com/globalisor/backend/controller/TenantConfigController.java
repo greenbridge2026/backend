@@ -82,4 +82,82 @@ public class TenantConfigController {
 
         return ResponseEntity.ok(res);
     }
+
+    /**
+     * Super Admin: Provision a brand new tenant organization
+     */
+    @PostMapping
+    public ResponseEntity<?> createTenant(@RequestBody Map<String, Object> payload) {
+        try {
+            TenantConfig created = tenantConfigService.createTenant(payload);
+            return ResponseEntity.ok(created);
+        } catch (IllegalArgumentException e) {
+            Map<String, Object> err = new HashMap<>();
+            err.put("error", e.getMessage());
+            return ResponseEntity.badRequest().body(err);
+        } catch (Exception e) {
+            Map<String, Object> err = new HashMap<>();
+            err.put("error", "Failed to provision tenant: " + e.getMessage());
+            return ResponseEntity.internalServerError().body(err);
+        }
+    }
+
+    /**
+     * Super Admin: Regenerate / Rotate API Key for a tenant
+     */
+    @PostMapping("/{tenantId}/regenerate-key")
+    public ResponseEntity<?> regenerateTenantApiKey(@PathVariable String tenantId) {
+        try {
+            Map<String, String> res = tenantConfigService.regenerateApiKey(tenantId);
+            return ResponseEntity.ok(res);
+        } catch (Exception e) {
+            Map<String, Object> err = new HashMap<>();
+            err.put("error", e.getMessage());
+            return ResponseEntity.badRequest().body(err);
+        }
+    }
+
+    /**
+     * Super Admin: Toggle status (ACTIVE vs SUSPENDED)
+     */
+    @PutMapping("/{tenantId}/status")
+    public ResponseEntity<?> updateTenantStatus(
+            @PathVariable String tenantId,
+            @RequestBody Map<String, String> payload
+    ) {
+        try {
+            String status = payload != null ? payload.get("status") : "ACTIVE";
+            TenantConfig updated = tenantConfigService.updateTenantStatus(tenantId, status);
+            return ResponseEntity.ok(updated);
+        } catch (IllegalArgumentException e) {
+            Map<String, Object> err = new HashMap<>();
+            err.put("error", e.getMessage());
+            return ResponseEntity.badRequest().body(err);
+        }
+    }
+
+    /**
+     * Super Admin: Delete tenant
+     */
+    @DeleteMapping("/{tenantId}")
+    public ResponseEntity<?> deleteTenant(@PathVariable String tenantId) {
+        try {
+            tenantConfigService.deleteTenant(tenantId);
+            Map<String, Object> res = new HashMap<>();
+            res.put("message", "Tenant '" + tenantId + "' successfully deleted.");
+            return ResponseEntity.ok(res);
+        } catch (IllegalArgumentException e) {
+            Map<String, Object> err = new HashMap<>();
+            err.put("error", e.getMessage());
+            return ResponseEntity.badRequest().body(err);
+        }
+    }
+
+    /**
+     * Super Admin: Global cross-tenant analytics, volume distribution & activity stream
+     */
+    @GetMapping("/analytics")
+    public ResponseEntity<?> getSuperAdminAnalytics() {
+        return ResponseEntity.ok(tenantConfigService.getSuperAdminAnalytics());
+    }
 }

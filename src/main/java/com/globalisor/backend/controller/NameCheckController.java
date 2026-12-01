@@ -71,6 +71,10 @@ public class NameCheckController {
                     ? "This company name is already registered and is unavailable for reservation."
                     : "This company name was previously registered in Singapore and is unavailable.";
             response.put("message", statusMsg);
+            response.put("matchedEntityName", hit.getEntityName());
+            response.put("matchedUen", hit.getUen());
+            response.put("matchedStatus", hit.getUenStatus());
+            response.put("matchedEntityType", hit.getEntityType());
             response.put("suggestions", generateAlternatives(baseName, name, 5));
             return ResponseEntity.ok(response);
         }
@@ -99,6 +103,10 @@ public class NameCheckController {
                 if (candBase.equalsIgnoreCase(baseName)) {
                     response.put("status", "taken");
                     response.put("message", "An identical base company name is already registered in Singapore and is unavailable.");
+                    response.put("matchedEntityName", cand.getEntityName());
+                    response.put("matchedUen", cand.getUen());
+                    response.put("matchedStatus", cand.getUenStatus());
+                    response.put("matchedEntityType", cand.getEntityType());
                     response.put("suggestions", generateAlternatives(baseName, name, 5));
                     return ResponseEntity.ok(response);
                 }
@@ -130,6 +138,11 @@ public class NameCheckController {
             if (bestSimilar != null) {
                 response.put("status", "similar");
                 response.put("message", "A similar company name is already registered in Singapore registry. ACRA approval may require referral or consent.");
+                response.put("similarEntity", bestSimilar.getEntityName());
+                response.put("similarUen", bestSimilar.getUen());
+                response.put("similarStatus", bestSimilar.getUenStatus());
+                response.put("similarityReason", similarityReason);
+                response.put("similarityScore", Math.round(bestSimilarity * 100));
                 response.put("suggestions", generateAlternatives(baseName, name, 5));
                 return ResponseEntity.ok(response);
             }

@@ -25,6 +25,9 @@ public class TenantConfig {
     @Indexed(unique = true)
     private String tenantId; // e.g. "globalisor", "smartaudit", "acmecorp"
 
+    @Indexed
+    private String apiKey; // e.g. "sc_live_globalisor_9f8a7b6c5d4e3f2a1b0c"
+
     private String tenantName = "Globalisor Corporate Services";
     private String status = "ACTIVE"; // "ACTIVE", "INACTIVE", "SUSPENDED"
 

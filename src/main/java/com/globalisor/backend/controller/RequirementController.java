@@ -31,13 +31,13 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/requirements")
 public class RequirementController {
- 
+
     @Autowired
     RequirementRepository requirementRepository;
 
     @Autowired
     InvoiceRepository invoiceRepository;
- 
+
     @Autowired
     private com.globalisor.backend.service.NotificationService notificationService;
 
@@ -72,11 +72,12 @@ public class RequirementController {
             return ResponseEntity.status(401).body("Unauthorized");
         }
         UserDetailsImpl userDetails = (UserDetailsImpl) authentication.getPrincipal();
-        
+
         Optional<Requirement> req = requirementRepository.findFirstByUserIdOrderByUpdatedAtDesc(userDetails.getId());
         if (req.isPresent()) {
             Requirement r = req.get();
-            if (r.getApplicationReferenceNo() == null || r.getApplicationReferenceNo().trim().isEmpty() || !r.getApplicationReferenceNo().startsWith("APP-")) {
+            if (r.getApplicationReferenceNo() == null || r.getApplicationReferenceNo().trim().isEmpty()
+                    || !r.getApplicationReferenceNo().startsWith("APP-")) {
                 r.setApplicationReferenceNo(generateNextApplicationReferenceNo(r));
                 if (r.getData() != null) {
                     r.getData().put("applicationReferenceNo", r.getApplicationReferenceNo());
@@ -106,20 +107,24 @@ public class RequirementController {
             return ResponseEntity.status(401).body("Unauthorized");
         }
         UserDetailsImpl userDetails = (UserDetailsImpl) authentication.getPrincipal();
-        
+
         normalizeSsicData(data);
 
-        String appId = data != null && data.get("applicationId") != null ? String.valueOf(data.get("applicationId")) : null;
+        String appId = data != null && data.get("applicationId") != null ? String.valueOf(data.get("applicationId"))
+                : null;
         Optional<Requirement> reqOpt = Optional.empty();
         if (appId != null && !appId.trim().isEmpty() && !appId.startsWith("APP-")) {
             reqOpt = requirementRepository.findById(appId);
         }
         if (!reqOpt.isPresent()) {
-            Optional<Requirement> latest = requirementRepository.findFirstByUserIdOrderByUpdatedAtDesc(userDetails.getId());
+            Optional<Requirement> latest = requirementRepository
+                    .findFirstByUserIdOrderByUpdatedAtDesc(userDetails.getId());
             if (latest.isPresent()) {
                 String existingStatus = latest.get().getStatus() != null ? latest.get().getStatus().toLowerCase() : "";
-                // If existing application is already under review or approved/completed, create a separate new application
-                if (!existingStatus.contains("review") && !existingStatus.contains("approved") && !existingStatus.contains("completed")) {
+                // If existing application is already under review or approved/completed, create
+                // a separate new application
+                if (!existingStatus.contains("review") && !existingStatus.contains("approved")
+                        && !existingStatus.contains("completed")) {
                     reqOpt = latest;
                 }
             }
@@ -137,14 +142,20 @@ public class RequirementController {
             requirement.setCreatedAt(new java.util.Date());
             requirement.setUpdatedAt(new java.util.Date());
         }
-        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty() || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
+        String resolvedTenant = (data != null && data.containsKey("tenantId") && data.get("tenantId") != null)
+                ? data.get("tenantId").toString().trim().toLowerCase()
+                : (requirement.getTenantId() != null ? requirement.getTenantId() : "globalisor");
+        requirement.setTenantId(resolvedTenant);
+        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty()
+                || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
             requirement.setApplicationReferenceNo(generateNextApplicationReferenceNo(requirement));
         }
         if (requirement.getData() != null) {
             requirement.getData().put("applicationReferenceNo", requirement.getApplicationReferenceNo());
+            requirement.getData().put("tenantId", resolvedTenant);
         }
         requirementRepository.save(requirement);
-        
+
         Map<String, Object> response = new HashMap<>();
         response.put("status", requirement.getStatus());
         response.put("data", requirement.getData());
@@ -161,7 +172,7 @@ public class RequirementController {
             return ResponseEntity.status(401).body("Unauthorized");
         }
         UserDetailsImpl userDetails = (UserDetailsImpl) authentication.getPrincipal();
-        
+
         Optional<Requirement> reqOpt = Optional.empty();
         if (bodyData != null && bodyData.get("applicationId") != null) {
             String appId = String.valueOf(bodyData.get("applicationId"));
@@ -184,6 +195,10 @@ public class RequirementController {
                 normalizeSsicData(bodyData);
                 requirement.setData(bodyData);
             }
+            String tenant = (bodyData != null && bodyData.get("tenantId") != null)
+                    ? bodyData.get("tenantId").toString().trim().toLowerCase()
+                    : "globalisor";
+            requirement.setTenantId(tenant);
             requirement.setStatus("pending");
             requirement.setUpdatedAt(new java.util.Date());
             requirementRepository.save(requirement);
@@ -193,12 +208,16 @@ public class RequirementController {
                 normalizeSsicData(bodyData);
                 requirement.setData(bodyData);
             }
+            String tenant = (bodyData != null && bodyData.get("tenantId") != null)
+                    ? bodyData.get("tenantId").toString().trim().toLowerCase()
+                    : "globalisor";
+            requirement.setTenantId(tenant);
             requirement.setStatus("pending");
             requirement.setCreatedAt(new java.util.Date());
             requirement.setUpdatedAt(new java.util.Date());
             requirementRepository.save(requirement);
         }
-            
+
         Optional<User> userOpt = userRepository.findById(userDetails.getId());
         if (userOpt.isPresent()) {
             syncWithOnboardingAndKyc(userOpt.get(), requirement.getData(), requirement);
@@ -206,7 +225,8 @@ public class RequirementController {
 
         String compName = resolveProposedCompanyName(requirement.getData());
         String applicantName = (userDetails.getFirstName() + " " + userDetails.getLastName()).trim();
-        if (applicantName.isEmpty()) applicantName = userDetails.getEmail();
+        if (applicantName.isEmpty())
+            applicantName = userDetails.getEmail();
 
         try {
             // Staff & Admin notification
@@ -217,25 +237,32 @@ public class RequirementController {
                     "application",
                     requirement.getId(),
                     "High",
-                    "applications.html"
-            );
+                    "applications.html");
             // Client notification
             notificationService.sendNotification(
                     userDetails.getId(),
                     "Application Submitted Successfully",
-                    "Your incorporation application for " + compName + " has been received and is currently under review.",
+                    "Your incorporation application for " + compName
+                            + " has been received and is currently under review.",
                     "application",
                     requirement.getId(),
                     "Info",
-                    "/client/portal.html"
-            );
-        } catch (Exception e) {}
+                    "/client/portal.html");
+        } catch (Exception e) {
+        }
 
-        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty() || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
+        String resolvedTenant = (bodyData != null && bodyData.containsKey("tenantId")
+                && bodyData.get("tenantId") != null)
+                        ? bodyData.get("tenantId").toString().trim().toLowerCase()
+                        : (requirement.getTenantId() != null ? requirement.getTenantId() : "globalisor");
+        requirement.setTenantId(resolvedTenant);
+        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty()
+                || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
             requirement.setApplicationReferenceNo(generateNextApplicationReferenceNo(requirement));
         }
         if (requirement.getData() != null) {
             requirement.getData().put("applicationReferenceNo", requirement.getApplicationReferenceNo());
+            requirement.getData().put("tenantId", resolvedTenant);
         }
         requirementRepository.save(requirement);
 
@@ -246,8 +273,7 @@ public class RequirementController {
                     compName,
                     requirement.getApplicationReferenceNo(),
                     requirement.getData(),
-                    ""
-            );
+                    "");
         } catch (Exception ex) {
             // Failsafe so response is never interrupted
         }
@@ -279,11 +305,17 @@ public class RequirementController {
         } else {
             requirement = new Requirement(userDetails.getId(), data);
         }
-        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty() || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
+        String resolvedTenant = (data != null && data.containsKey("tenantId") && data.get("tenantId") != null)
+                ? data.get("tenantId").toString().trim().toLowerCase()
+                : (requirement.getTenantId() != null ? requirement.getTenantId() : "globalisor");
+        requirement.setTenantId(resolvedTenant);
+        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty()
+                || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
             requirement.setApplicationReferenceNo(generateNextApplicationReferenceNo(requirement));
         }
         if (requirement.getData() != null) {
             requirement.getData().put("applicationReferenceNo", requirement.getApplicationReferenceNo());
+            requirement.getData().put("tenantId", resolvedTenant);
         }
         requirementRepository.save(requirement);
 
@@ -335,12 +367,13 @@ public class RequirementController {
                 notificationService.sendNotification(
                         "admin",
                         "Application Deleted",
-                        userDetails.getFirstName() + " " + userDetails.getLastName() + " reset and deleted their application.",
+                        userDetails.getFirstName() + " " + userDetails.getLastName()
+                                + " reset and deleted their application.",
                         "application",
                         reqOpt.get().getId(),
-                        "Warning"
-                );
-            } catch (Exception e) {}
+                        "Warning");
+            } catch (Exception e) {
+            }
             return ResponseEntity.ok().body("Requirement deleted successfully");
         } else {
             return ResponseEntity.notFound().build();
@@ -348,7 +381,26 @@ public class RequirementController {
     }
 
     @PostMapping("/public/submit")
-    public ResponseEntity<?> publicSubmitRequirement(@RequestBody Map<String, Object> data) {
+    public ResponseEntity<?> publicSubmitRequirement(
+            @RequestHeader(value = "X-Tenant-ID", required = false) String tenantIdHeader,
+            @RequestHeader(value = "X-API-Key", required = false) String apiKeyHeader,
+            @RequestBody Map<String, Object> data) {
+        // 0. Resolve Tenant Identity from standard HTTP Headers (fallback to payload or
+        // default 'globalisor')
+        String resolvedTenantId = "globalisor";
+        if (tenantIdHeader != null && !tenantIdHeader.trim().isEmpty()) {
+            resolvedTenantId = tenantIdHeader.trim().toLowerCase();
+        } else if (data != null && data.containsKey("tenantId") && data.get("tenantId") != null) {
+            resolvedTenantId = data.get("tenantId").toString().trim().toLowerCase();
+        }
+
+        if (data != null) {
+            data.put("tenantId", resolvedTenantId);
+            if (apiKeyHeader != null && !apiKeyHeader.trim().isEmpty()) {
+                data.put("authHeaderProvided", true);
+            }
+        }
+
         // 1. Extract contact details with resilient fallbacks
         String email = null;
         String firstName = "";
@@ -357,31 +409,42 @@ public class RequirementController {
 
         if (data != null && data.containsKey("contact") && data.get("contact") instanceof Map) {
             Map<?, ?> contact = (Map<?, ?>) data.get("contact");
-            if (contact.get("email") != null) email = String.valueOf(contact.get("email")).trim();
-            if (contact.get("firstName") != null) firstName = String.valueOf(contact.get("firstName")).trim();
-            if (contact.get("lastName") != null) lastName = String.valueOf(contact.get("lastName")).trim();
-            if (contact.get("phone") != null) phone = String.valueOf(contact.get("phone")).trim();
+            if (contact.get("email") != null)
+                email = String.valueOf(contact.get("email")).trim();
+            if (contact.get("firstName") != null)
+                firstName = String.valueOf(contact.get("firstName")).trim();
+            if (contact.get("lastName") != null)
+                lastName = String.valueOf(contact.get("lastName")).trim();
+            if (contact.get("phone") != null)
+                phone = String.valueOf(contact.get("phone")).trim();
         }
 
-        if ((email == null || email.isEmpty()) && data != null && data.containsKey("email") && data.get("email") != null) {
+        if ((email == null || email.isEmpty()) && data != null && data.containsKey("email")
+                && data.get("email") != null) {
             email = String.valueOf(data.get("email")).trim();
         }
 
-        if ((email == null || email.isEmpty()) && data != null && data.containsKey("directors") && data.get("directors") instanceof List) {
+        if ((email == null || email.isEmpty()) && data != null && data.containsKey("directors")
+                && data.get("directors") instanceof List) {
             List<?> dirs = (List<?>) data.get("directors");
             if (!dirs.isEmpty() && dirs.get(0) instanceof Map) {
                 Map<?, ?> d0 = (Map<?, ?>) dirs.get(0);
-                if (d0.get("email") != null) email = String.valueOf(d0.get("email")).trim();
-                if (firstName.isEmpty() && d0.get("name") != null) firstName = String.valueOf(d0.get("name")).trim();
+                if (d0.get("email") != null)
+                    email = String.valueOf(d0.get("email")).trim();
+                if (firstName.isEmpty() && d0.get("name") != null)
+                    firstName = String.valueOf(d0.get("name")).trim();
             }
         }
 
-        if ((email == null || email.isEmpty()) && data != null && data.containsKey("shareholders") && data.get("shareholders") instanceof List) {
+        if ((email == null || email.isEmpty()) && data != null && data.containsKey("shareholders")
+                && data.get("shareholders") instanceof List) {
             List<?> shs = (List<?>) data.get("shareholders");
             if (!shs.isEmpty() && shs.get(0) instanceof Map) {
                 Map<?, ?> s0 = (Map<?, ?>) shs.get(0);
-                if (s0.get("email") != null) email = String.valueOf(s0.get("email")).trim();
-                if (firstName.isEmpty() && s0.get("name") != null) firstName = String.valueOf(s0.get("name")).trim();
+                if (s0.get("email") != null)
+                    email = String.valueOf(s0.get("email")).trim();
+                if (firstName.isEmpty() && s0.get("name") != null)
+                    firstName = String.valueOf(s0.get("name")).trim();
             }
         }
 
@@ -401,7 +464,8 @@ public class RequirementController {
             contactMap.put("email", email);
             contactMap.put("firstName", firstName);
             contactMap.put("lastName", lastName);
-            if (!phone.isEmpty()) contactMap.put("phone", phone);
+            if (!phone.isEmpty())
+                contactMap.put("phone", phone);
             data.put("contact", contactMap);
         }
 
@@ -410,7 +474,7 @@ public class RequirementController {
         Optional<User> userOpt = userRepository.findByEmail(encryptedEmail);
         User clientUser;
         String rawPassword = "";
-        
+
         if (userOpt.isPresent()) {
             clientUser = userOpt.get();
             rawPassword = clientUser.getPlainPassword() != null ? clientUser.getPlainPassword() : "password123";
@@ -419,13 +483,13 @@ public class RequirementController {
             int randomNum = (int) (Math.random() * 9000) + 1000;
             rawPassword = "Glob-" + randomNum;
             String encodedPassword = encoder.encode(rawPassword);
-            
+
             clientUser = new User(firstName, lastName, email, encodedPassword);
             clientUser.setRole("CLIENT");
             clientUser.setStatus("PENDING_APPROVAL");
             clientUser.setPlainPassword(rawPassword);
             userRepository.save(clientUser);
-            
+
             // Auto-initialize KYC record for new client
             Kyc kyc = new Kyc();
             kyc.setId("KYC-" + System.currentTimeMillis());
@@ -480,11 +544,14 @@ public class RequirementController {
         requirement.setStaff("Unassigned");
         requirement.setAssignedStaffId(null);
         requirement.setAssignedStaffName("Unassigned");
-        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty() || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
+        requirement.setTenantId(resolvedTenantId);
+        if (requirement.getApplicationReferenceNo() == null || requirement.getApplicationReferenceNo().trim().isEmpty()
+                || !requirement.getApplicationReferenceNo().startsWith("APP-")) {
             requirement.setApplicationReferenceNo(generateNextApplicationReferenceNo(requirement));
         }
         if (requirement.getData() != null) {
             requirement.getData().put("applicationReferenceNo", requirement.getApplicationReferenceNo());
+            requirement.getData().put("tenantId", resolvedTenantId);
         }
         requirementRepository.save(requirement);
 
@@ -494,7 +561,8 @@ public class RequirementController {
         // 5. Notify admin/staff & client
         String compName = resolveProposedCompanyName(data);
         String applicantName = (firstName + " " + lastName).trim();
-        if (applicantName.isEmpty()) applicantName = email;
+        if (applicantName.isEmpty())
+            applicantName = email;
 
         try {
             // Staff & Admin notification
@@ -505,18 +573,17 @@ public class RequirementController {
                     "application",
                     requirement.getId(),
                     "High",
-                    "applications.html"
-            );
+                    "applications.html");
             // Client in-app notification
             notificationService.sendNotification(
                     clientUser.getId(),
                     "Application Submitted Successfully",
-                    "Your incorporation application for " + compName + " has been received and is currently under review.",
+                    "Your incorporation application for " + compName
+                            + " has been received and is currently under review.",
                     "application",
                     requirement.getId(),
                     "Info",
-                    "/client/portal.html"
-            );
+                    "/client/portal.html");
             // Formal Application Acknowledgement Email
             emailService.sendApplicationAcknowledgementEmail(
                     email,
@@ -524,13 +591,14 @@ public class RequirementController {
                     compName,
                     requirement.getApplicationReferenceNo(),
                     data,
-                    rawPassword
-            );
-        } catch (Exception e) {}
+                    rawPassword);
+        } catch (Exception e) {
+        }
 
         // 6. Build response
         Map<String, Object> response = new HashMap<>();
         response.put("status", requirement.getStatus());
+        response.put("tenantId", resolvedTenantId);
         response.put("data", requirement.getData());
         response.put("applicationId", requirement.getId());
         response.put("applicationReferenceNo", requirement.getApplicationReferenceNo());
@@ -539,14 +607,16 @@ public class RequirementController {
         response.put("firstName", firstName);
         response.put("lastName", lastName);
         response.put("clientId", clientUser.getId());
-        
+
         return ResponseEntity.ok(response);
     }
 
     private void syncWithOnboardingAndKyc(User clientUser, Map<String, Object> data, Requirement requirement) {
-        if (clientUser == null || data == null) return;
+        if (clientUser == null || data == null)
+            return;
         try {
-            Optional<Onboarding> onboardingOpt = onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(clientUser.getId());
+            Optional<Onboarding> onboardingOpt = onboardingRepository
+                    .findFirstByClientIdOrderByCreatedAtDesc(clientUser.getId());
             Onboarding onboarding = onboardingOpt.orElseGet(() -> {
                 Onboarding ob = new Onboarding();
                 ob.setClientId(clientUser.getId());
@@ -601,7 +671,9 @@ public class RequirementController {
                 declStep.setData(declData);
             }
 
-            onboarding.getAuditLogs().add("Pre-registration submitted with full director, shareholder, and document details at " + new Date());
+            onboarding.getAuditLogs()
+                    .add("Pre-registration submitted with full director, shareholder, and document details at "
+                            + new Date());
             onboardingRepository.save(onboarding);
 
             // Sync KYC
@@ -618,7 +690,8 @@ public class RequirementController {
             kyc.setLastUpdated(System.currentTimeMillis());
             kyc.getAuditLogs().add("KYC profile submitted with pre-registration documentation at " + new Date());
 
-            // Automated Real-Time AML Screening across Applicant, Directors, and Shareholders
+            // Automated Real-Time AML Screening across Applicant, Directors, and
+            // Shareholders
             try {
                 Map<String, Object> amlReport = amlScreeningService.screenIncorporationApplication(data);
                 String overallAmlStatus = (String) amlReport.getOrDefault("overallAmlStatus", "clean");
@@ -630,20 +703,24 @@ public class RequirementController {
                 if (flaggedCount > 0) {
                     kyc.setSanctionsStatus("match");
                     kyc.setStatus("flagged");
-                    kyc.getAuditLogs().add("AML Screening ALERT: " + flaggedCount + " party match(es) detected across directors/shareholders. Compliance review required.");
+                    kyc.getAuditLogs().add("AML Screening ALERT: " + flaggedCount
+                            + " party match(es) detected across directors/shareholders. Compliance review required.");
                 } else {
                     kyc.setSanctionsStatus("clean");
                     kyc.setStatus("under review");
-                    kyc.getAuditLogs().add("AML Screening CLEAN: All directors, shareholders, and applicants verified against UN & OFAC watchlists.");
+                    kyc.getAuditLogs().add(
+                            "AML Screening CLEAN: All directors, shareholders, and applicants verified against UN & OFAC watchlists.");
                 }
 
-                Optional<Compliance> compOpt = complianceRepository.findFirstByClientIdOrderByLastUpdatedDesc(clientUser.getId());
+                Optional<Compliance> compOpt = complianceRepository
+                        .findFirstByClientIdOrderByLastUpdatedDesc(clientUser.getId());
                 if (compOpt.isPresent()) {
                     Compliance comp = compOpt.get();
                     comp.setAmlStatus(kyc.getAmlStatus());
                     comp.setRisk(kyc.getRisk());
                     comp.setSanctionsStatus(kyc.getSanctionsStatus());
-                    comp.getAuditLogs().add("Real-time AML screening: " + (flaggedCount > 0 ? "FLAGGED (" + flaggedCount + " hits)" : "CLEAN"));
+                    comp.getAuditLogs().add("Real-time AML screening: "
+                            + (flaggedCount > 0 ? "FLAGGED (" + flaggedCount + " hits)" : "CLEAN"));
                     complianceRepository.save(comp);
                 }
             } catch (Exception amlEx) {
@@ -668,17 +745,20 @@ public class RequirementController {
                 return ((String) namesObj).trim();
             }
         }
-        if (data != null && data.containsKey("companyName") && data.get("companyName") != null && !String.valueOf(data.get("companyName")).trim().isEmpty()) {
+        if (data != null && data.containsKey("companyName") && data.get("companyName") != null
+                && !String.valueOf(data.get("companyName")).trim().isEmpty()) {
             return String.valueOf(data.get("companyName")).trim();
         }
-        if (data != null && data.containsKey("company_name") && data.get("company_name") != null && !String.valueOf(data.get("company_name")).trim().isEmpty()) {
+        if (data != null && data.containsKey("company_name") && data.get("company_name") != null
+                && !String.valueOf(data.get("company_name")).trim().isEmpty()) {
             return String.valueOf(data.get("company_name")).trim();
         }
         return "Singapore Pte Ltd";
     }
 
     private void normalizeSsicData(Map<String, Object> data) {
-        if (data == null) return;
+        if (data == null)
+            return;
         if (data.containsKey("activities") && data.get("activities") instanceof Map) {
             Map<?, ?> acts = (Map<?, ?>) data.get("activities");
             Object pri = acts.get("primary");
@@ -690,7 +770,8 @@ public class RequirementController {
                     if (pri instanceof Map) {
                         Map<?, ?> pm = (Map<?, ?>) pri;
                         String code = pm.get("code") != null ? String.valueOf(pm.get("code")) : "";
-                        String name = pm.get("name") != null ? String.valueOf(pm.get("name")) : (pm.get("description") != null ? String.valueOf(pm.get("description")) : "");
+                        String name = pm.get("name") != null ? String.valueOf(pm.get("name"))
+                                : (pm.get("description") != null ? String.valueOf(pm.get("description")) : "");
                         data.put("primaryActivity", (code.isEmpty() ? "" : code + " - ") + name);
                     } else {
                         data.put("primaryActivity", String.valueOf(pri));
@@ -706,7 +787,8 @@ public class RequirementController {
                     if (sec instanceof Map) {
                         Map<?, ?> sm = (Map<?, ?>) sec;
                         String code = sm.get("code") != null ? String.valueOf(sm.get("code")) : "";
-                        String name = sm.get("name") != null ? String.valueOf(sm.get("name")) : (sm.get("description") != null ? String.valueOf(sm.get("description")) : "");
+                        String name = sm.get("name") != null ? String.valueOf(sm.get("name"))
+                                : (sm.get("description") != null ? String.valueOf(sm.get("description")) : "");
                         data.put("secondaryActivity", (code.isEmpty() ? "" : code + " - ") + name);
                     } else {
                         data.put("secondaryActivity", String.valueOf(sec));
@@ -717,13 +799,14 @@ public class RequirementController {
     }
 
     private synchronized String generateNextApplicationReferenceNo(Requirement requirement) {
-        if (requirement != null && requirement.getApplicationReferenceNo() != null 
-                && !requirement.getApplicationReferenceNo().trim().isEmpty() 
+        if (requirement != null && requirement.getApplicationReferenceNo() != null
+                && !requirement.getApplicationReferenceNo().trim().isEmpty()
                 && requirement.getApplicationReferenceNo().startsWith("APP-")) {
             return requirement.getApplicationReferenceNo();
         }
 
-        // Count existing clients exactly as displayed in Admin > Clients > Total Clients
+        // Count existing clients exactly as displayed in Admin > Clients > Total
+        // Clients
         long clientCount = 0;
         try {
             List<User> users = userRepository.findAll();
@@ -737,7 +820,8 @@ public class RequirementController {
                 }
                 return !"PENDING_APPROVAL".equalsIgnoreCase(u.getStatus());
             }).count();
-        } catch (Exception e) {}
+        } catch (Exception e) {
+        }
 
         long highestNumber = clientCount;
 
@@ -754,11 +838,13 @@ public class RequirementController {
                             if (val > highestNumber) {
                                 highestNumber = val;
                             }
-                        } catch (Exception ignored) {}
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
             }
-        } catch (Exception e) {}
+        } catch (Exception e) {
+        }
 
         long nextNum = highestNumber + 1;
         return String.format("APP-%04d", nextNum);

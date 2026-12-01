@@ -1,6 +1,8 @@
 package com.globalisor.backend.service;
 
+import com.globalisor.backend.model.Requirement;
 import com.globalisor.backend.model.TenantConfig;
+import com.globalisor.backend.repository.RequirementRepository;
 import com.globalisor.backend.repository.TenantConfigRepository;
 import com.globalisor.backend.security.EncryptionUtils;
 import org.slf4j.Logger;
@@ -10,6 +12,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
+import java.security.SecureRandom;
 import java.util.*;
 
 @Service
@@ -20,6 +23,9 @@ public class TenantConfigService {
 
     @Autowired
     private TenantConfigRepository tenantConfigRepository;
+
+    @Autowired
+    private RequirementRepository requirementRepository;
 
     @Autowired
     private EncryptionUtils encryptionUtils;
@@ -59,7 +65,12 @@ public class TenantConfigService {
 
         Optional<TenantConfig> existing = tenantConfigRepository.findByTenantId(normalizedId);
         if (existing.isPresent()) {
-            return existing.get();
+            TenantConfig cfg = existing.get();
+            if (cfg.getApiKey() == null || cfg.getApiKey().trim().isEmpty()) {
+                cfg.setApiKey("sc_live_" + normalizedId + "_9f8a7b6c5d4e3f2a1b0c");
+                cfg = tenantConfigRepository.save(cfg);
+            }
+            return cfg;
         }
 
         logger.info("Initializing new tenant configuration for [{}] in database...", normalizedId);
@@ -103,6 +114,7 @@ public class TenantConfigService {
 
         TenantConfig config = new TenantConfig();
         config.setTenantId(normalizedId);
+        config.setApiKey("sc_live_" + normalizedId + "_9f8a7b6c5d4e3f2a1b0c");
         config.setTenantName("Globalisor Corporate Services");
         config.setStatus("ACTIVE");
         config.setBranding(branding);
@@ -347,6 +359,7 @@ public class TenantConfigService {
         TenantConfig copy = new TenantConfig();
         copy.setId(source.getId());
         copy.setTenantId(source.getTenantId());
+        copy.setApiKey(source.getApiKey());
         copy.setTenantName(source.getTenantName());
         copy.setStatus(source.getStatus());
 
@@ -390,5 +403,241 @@ public class TenantConfigService {
         copy.setCreatedAt(source.getCreatedAt());
         copy.setUpdatedAt(source.getUpdatedAt());
         return copy;
+    }
+
+    /**
+     * Generates a cryptographically random live API key for a tenant.
+     */
+    public String generateSecureApiKey(String tenantId) {
+        String cleanTenant = (tenantId == null || tenantId.trim().isEmpty()) ? "tenant" : tenantId.trim().toLowerCase().replaceAll("[^a-z0-9]", "");
+        byte[] bytes = new byte[12];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder sb = new StringBuilder("sc_live_" + cleanTenant + "_");
+        for (byte b : bytes) {
+            sb.append(String.format("%02x", b));
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Super Admin: Provision a brand new tenant organization with isolated API keys & branding.
+     */
+    public TenantConfig createTenant(Map<String, Object> payload) {
+        if (payload == null || !payload.containsKey("tenantId") || payload.get("tenantId") == null) {
+            throw new IllegalArgumentException("Tenant ID is required.");
+        }
+        String tenantId = payload.get("tenantId").toString().trim().toLowerCase().replaceAll("[^a-z0-9_-]", "");
+        if (tenantId.isEmpty()) {
+            throw new IllegalArgumentException("Invalid Tenant ID.");
+        }
+        if (tenantConfigRepository.findByTenantId(tenantId).isPresent()) {
+            throw new IllegalArgumentException("Tenant with ID '" + tenantId + "' already exists.");
+        }
+
+        String tenantName = payload.getOrDefault("tenantName", tenantId).toString().trim();
+        String status = payload.getOrDefault("status", "ACTIVE").toString().trim().toUpperCase();
+
+        TenantConfig config = new TenantConfig();
+        config.setTenantId(tenantId);
+        config.setTenantName(tenantName);
+        config.setStatus(status.equals("SUSPENDED") ? "SUSPENDED" : "ACTIVE");
+        config.setApiKey(generateSecureApiKey(tenantId));
+        config.setCreatedAt(new Date());
+        config.setUpdatedAt(new Date());
+
+        // Branding
+        TenantConfig.BrandingConfig branding = new TenantConfig.BrandingConfig();
+        branding.setBrandName(tenantName);
+        if (payload.containsKey("portalBaseUrl") && payload.get("portalBaseUrl") != null && !payload.get("portalBaseUrl").toString().trim().isEmpty()) {
+            branding.setPortalBaseUrl(payload.get("portalBaseUrl").toString().trim());
+        } else {
+            branding.setPortalBaseUrl("https://" + tenantId + ".smartcosec.com");
+        }
+        if (payload.containsKey("supportEmail") && payload.get("supportEmail") != null && !payload.get("supportEmail").toString().trim().isEmpty()) {
+            branding.setSupportEmail(payload.get("supportEmail").toString().trim());
+        } else {
+            branding.setSupportEmail("support@" + tenantId + ".com");
+        }
+        branding.setFooterText(tenantName + " · Powered by SmartCoSec Enterprise Cloud");
+        config.setBranding(branding);
+
+        // Email Config
+        TenantConfig.EmailConfig emailConfig = new TenantConfig.EmailConfig();
+        emailConfig.setEnabled(true);
+        emailConfig.setFromName(tenantName);
+        if (payload.containsKey("fromEmail") && payload.get("fromEmail") != null && !payload.get("fromEmail").toString().trim().isEmpty()) {
+            emailConfig.setFromEmail(payload.get("fromEmail").toString().trim());
+        } else {
+            emailConfig.setFromEmail("notifications@" + tenantId + ".com");
+        }
+        emailConfig.setSmtpHost("smtp.office365.com");
+        emailConfig.setSmtpPort(587);
+        config.setEmailConfig(emailConfig);
+
+        // Payment Gateway
+        TenantConfig.PaymentGatewayConfig paymentGateway = new TenantConfig.PaymentGatewayConfig();
+        paymentGateway.setEnabled(false);
+        paymentGateway.setProvider("WISE");
+        paymentGateway.setEnvironment("SANDBOX");
+        paymentGateway.setCurrency("SGD");
+        config.setPaymentGateway(paymentGateway);
+
+        TenantConfig saved = tenantConfigRepository.save(config);
+        logger.info("Successfully provisioned new tenant [{}] with API Key", tenantId);
+        return saved;
+    }
+
+    /**
+     * Super Admin: Rotate / Regenerate a tenant's API secret key.
+     */
+    public Map<String, String> regenerateApiKey(String tenantId) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
+        TenantConfig config = ensureDefaultTenantInitialized(normalizedId);
+
+        String newKey = generateSecureApiKey(normalizedId);
+        config.setApiKey(newKey);
+        config.setUpdatedAt(new Date());
+        tenantConfigRepository.save(config);
+
+        logger.info("Regenerated API Key for tenant [{}]", normalizedId);
+        Map<String, String> res = new HashMap<>();
+        res.put("tenantId", normalizedId);
+        res.put("apiKey", newKey);
+        return res;
+    }
+
+    /**
+     * Super Admin: Toggle tenant status (ACTIVE vs SUSPENDED).
+     */
+    public TenantConfig updateTenantStatus(String tenantId, String status) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
+        TenantConfig config = ensureDefaultTenantInitialized(normalizedId);
+
+        String normalizedStatus = (status != null && status.equalsIgnoreCase("SUSPENDED")) ? "SUSPENDED" : "ACTIVE";
+        if ("globalisor".equalsIgnoreCase(normalizedId) && "SUSPENDED".equalsIgnoreCase(normalizedStatus)) {
+            throw new IllegalArgumentException("The primary platform tenant 'globalisor' cannot be suspended.");
+        }
+
+        config.setStatus(normalizedStatus);
+        config.setUpdatedAt(new Date());
+        tenantConfigRepository.save(config);
+        logger.info("Updated tenant [{}] status to [{}]", normalizedId, normalizedStatus);
+        return getMaskedConfig(normalizedId);
+    }
+
+    /**
+     * Super Admin: Delete a tenant completely (protects globalisor).
+     */
+    public void deleteTenant(String tenantId) {
+        String normalizedId = (tenantId == null || tenantId.trim().isEmpty()) ? "" : tenantId.trim().toLowerCase();
+        if ("globalisor".equalsIgnoreCase(normalizedId)) {
+            throw new IllegalArgumentException("Primary root tenant 'globalisor' cannot be deleted.");
+        }
+        Optional<TenantConfig> opt = tenantConfigRepository.findByTenantId(normalizedId);
+        if (opt.isPresent()) {
+            tenantConfigRepository.delete(opt.get());
+            logger.info("Deleted tenant [{}] from system", normalizedId);
+        } else {
+            throw new IllegalArgumentException("Tenant '" + normalizedId + "' not found.");
+        }
+    }
+
+    /**
+     * Super Admin: Real-time telemetry, cross-tenant ingestion volumes, and activity stream.
+     */
+    public Map<String, Object> getSuperAdminAnalytics() {
+        List<TenantConfig> allTenants = tenantConfigRepository.findAll();
+        long activeCount = allTenants.stream().filter(t -> "ACTIVE".equalsIgnoreCase(t.getStatus())).count();
+        long suspendedCount = allTenants.stream().filter(t -> "SUSPENDED".equalsIgnoreCase(t.getStatus())).count();
+
+        List<Requirement> allReqs = requirementRepository.findAll();
+        long totalApplications = allReqs.size();
+
+        // Calculate per-tenant counts
+        Map<String, Long> appCountByTenant = new HashMap<>();
+        for (Requirement r : allReqs) {
+            String tId = r.getTenantId();
+            if (tId == null && r.getData() != null && r.getData().get("tenantId") != null) {
+                tId = r.getData().get("tenantId").toString();
+            }
+            if (tId == null || tId.trim().isEmpty()) {
+                tId = "globalisor";
+            }
+            tId = tId.trim().toLowerCase();
+            appCountByTenant.put(tId, appCountByTenant.getOrDefault(tId, 0L) + 1);
+        }
+
+        // Build enriched tenant list with application counts
+        List<Map<String, Object>> enrichedTenants = new ArrayList<>();
+        for (TenantConfig tc : allTenants) {
+            Map<String, Object> item = new HashMap<>();
+            item.put("tenantId", tc.getTenantId());
+            item.put("tenantName", tc.getTenantName());
+            item.put("status", tc.getStatus());
+            item.put("apiKey", tc.getApiKey());
+            item.put("branding", tc.getBranding());
+            item.put("createdAt", tc.getCreatedAt());
+            item.put("updatedAt", tc.getUpdatedAt());
+            item.put("applicationCount", appCountByTenant.getOrDefault(tc.getTenantId().toLowerCase(), 0L));
+            enrichedTenants.add(item);
+        }
+
+        // Sort applications by updatedAt or createdAt desc for recent activity feed
+        allReqs.sort((a, b) -> {
+            Date d1 = a.getUpdatedAt() != null ? a.getUpdatedAt() : (a.getCreatedAt() != null ? a.getCreatedAt() : new Date(0));
+            Date d2 = b.getUpdatedAt() != null ? b.getUpdatedAt() : (b.getCreatedAt() != null ? b.getCreatedAt() : new Date(0));
+            return d2.compareTo(d1);
+        });
+
+        List<Map<String, Object>> recentActivities = new ArrayList<>();
+        int limit = Math.min(allReqs.size(), 30);
+        for (int i = 0; i < limit; i++) {
+            Requirement req = allReqs.get(i);
+            Map<String, Object> act = new HashMap<>();
+            act.put("id", req.getId());
+            act.put("referenceNo", req.getApplicationReferenceNo() != null ? req.getApplicationReferenceNo() : "APP-" + req.getId());
+            
+            String tId = req.getTenantId();
+            if (tId == null && req.getData() != null && req.getData().get("tenantId") != null) {
+                tId = req.getData().get("tenantId").toString();
+            }
+            if (tId == null || tId.trim().isEmpty()) tId = "globalisor";
+            act.put("tenantId", tId.toLowerCase());
+            act.put("status", req.getStatus());
+            act.put("updatedAt", req.getUpdatedAt() != null ? req.getUpdatedAt() : req.getCreatedAt());
+
+            String companyName = "Incorporation Submission";
+            String contactEmail = "";
+            boolean isApiSubmission = false;
+
+            if (req.getData() != null) {
+                if (req.getData().get("companyName") != null) {
+                    companyName = req.getData().get("companyName").toString();
+                } else if (req.getData().get("names") instanceof List) {
+                    List<?> names = (List<?>) req.getData().get("names");
+                    if (!names.isEmpty() && names.get(0) != null) companyName = names.get(0).toString();
+                }
+                if (req.getData().get("email") != null) {
+                    contactEmail = req.getData().get("email").toString();
+                }
+                if (Boolean.TRUE.equals(req.getData().get("authHeaderProvided")) || "api".equalsIgnoreCase(String.valueOf(req.getData().get("source")))) {
+                    isApiSubmission = true;
+                }
+            }
+            act.put("companyName", companyName);
+            act.put("contactEmail", contactEmail);
+            act.put("isApiSubmission", isApiSubmission);
+            recentActivities.add(act);
+        }
+
+        Map<String, Object> result = new HashMap<>();
+        result.put("totalTenants", allTenants.size());
+        result.put("activeTenants", activeCount);
+        result.put("suspendedTenants", suspendedCount);
+        result.put("totalApplications", totalApplications);
+        result.put("appCountByTenant", appCountByTenant);
+        result.put("tenants", enrichedTenants);
+        result.put("recentActivities", recentActivities);
+        return result;
     }
 }

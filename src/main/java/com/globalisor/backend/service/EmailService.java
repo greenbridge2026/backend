@@ -80,6 +80,9 @@ public class EmailService {
         metadata.put("applicationRef", safeRef);
         metadata.put("companyName", safeCompany);
         metadata.put("submissionDate", new Date());
+        if (data != null && data.containsKey("tenantId") && data.get("tenantId") != null) {
+            metadata.put("tenantId", data.get("tenantId").toString());
+        }
 
         boolean dispatched = dispatchEmail(
                 recipientEmail.trim(),
@@ -178,8 +181,17 @@ public class EmailService {
         String subject = "🎉 Application Approved: Required Documents for Singapore Incorporation [" + safeRef + " - " + safeCompany + "]";
 
         String targetRedirect = "/client/portal.html?tab=onboarding";
-        String magicUploadUrl = portalBaseUrl + "/login.html?token=" + magicToken + "&redirect=" + targetRedirect;
-        String manualLoginUrl = portalBaseUrl + "/login.html";
+        String effectivePortalBaseUrl = portalBaseUrl;
+        if (data != null && data.containsKey("tenantId") && data.get("tenantId") != null && tenantConfigService != null) {
+            try {
+                com.globalisor.backend.model.TenantConfig tc = tenantConfigService.getDecryptedConfig(data.get("tenantId").toString());
+                if (tc != null && tc.getBranding() != null && tc.getBranding().getPortalBaseUrl() != null && !tc.getBranding().getPortalBaseUrl().trim().isEmpty()) {
+                    effectivePortalBaseUrl = tc.getBranding().getPortalBaseUrl().trim();
+                }
+            } catch (Exception e) {}
+        }
+        String magicUploadUrl = effectivePortalBaseUrl + "/login.html?token=" + magicToken + "&redirect=" + targetRedirect;
+        String manualLoginUrl = effectivePortalBaseUrl + "/login.html";
 
         String htmlBody = buildApprovedDocumentRequestHtml(safeName, safeCompany, safeRef, recipientEmail, plainPassword, magicUploadUrl, manualLoginUrl, data);
         String textBody = buildApprovedDocumentRequestText(safeName, safeCompany, safeRef, recipientEmail, plainPassword, magicUploadUrl, manualLoginUrl, data);
@@ -189,6 +201,9 @@ public class EmailService {
         metadata.put("companyName", safeCompany);
         metadata.put("magicUploadUrl", magicUploadUrl);
         metadata.put("approvalDate", new Date());
+        if (data != null && data.containsKey("tenantId") && data.get("tenantId") != null) {
+            metadata.put("tenantId", data.get("tenantId").toString());
+        }
 
         boolean dispatched = dispatchEmail(
                 recipientEmail.trim(),
