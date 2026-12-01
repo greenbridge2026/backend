@@ -112,32 +112,37 @@ public class TenantConfigController {
                 payload.put("tenantId", derived);
             }
 
-            TenantConfig created = tenantConfigService.createTenant(payload);
-
             String adminEmail = payload.get("adminEmail") != null ? payload.get("adminEmail").toString().trim().toLowerCase() : "";
             String adminPassword = payload.get("adminPassword") != null ? payload.get("adminPassword").toString() : "";
             boolean sendEmail = !Boolean.FALSE.equals(payload.get("sendWelcomeEmail"));
+
+            // Ensure adminEmail does not overwrite an existing user in another workspace
+            if (!adminEmail.isEmpty()) {
+                User existingUser = null;
+                if (encryptionUtils != null) {
+                    try {
+                        String encEmail = encryptionUtils.encryptQueryable(adminEmail);
+                        if (encEmail != null) {
+                            existingUser = userRepository.findByEmail(encEmail).orElse(null);
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (existingUser == null) {
+                    existingUser = userRepository.findByEmailIgnoreCase(adminEmail)
+                            .orElseGet(() -> userRepository.findByEmail(adminEmail).orElse(null));
+                }
+                if (existingUser != null) {
+                    throw new IllegalArgumentException("An account with email '" + adminEmail + "' already exists in workspace '" + (existingUser.getTenantId() != null ? existingUser.getTenantId() : "globalisor") + "'. Please use a different admin email.");
+                }
+            }
+
+            TenantConfig created = tenantConfigService.createTenant(payload);
 
             boolean adminUserCreated = false;
             boolean welcomeEmailDispatched = false;
 
             if (!adminEmail.isEmpty()) {
-                User adminUser = null;
-                if (encryptionUtils != null) {
-                    try {
-                        String encEmail = encryptionUtils.encryptQueryable(adminEmail);
-                        if (encEmail != null) {
-                            adminUser = userRepository.findByEmail(encEmail).orElse(null);
-                        }
-                    } catch (Exception ignored) {}
-                }
-                if (adminUser == null) {
-                    adminUser = userRepository.findByEmailIgnoreCase(adminEmail)
-                            .orElseGet(() -> userRepository.findByEmail(adminEmail).orElse(null));
-                }
-                if (adminUser == null) {
-                    adminUser = new User();
-                }
+                User adminUser = new User();
 
                 adminUser.setEmail(adminEmail);
                 adminUser.setFirstName(created.getTenantName());

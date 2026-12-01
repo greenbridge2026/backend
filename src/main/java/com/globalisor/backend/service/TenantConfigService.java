@@ -484,7 +484,7 @@ public class TenantConfigService {
         if (payload.containsKey("portalBaseUrl") && payload.get("portalBaseUrl") != null && !payload.get("portalBaseUrl").toString().trim().isEmpty()) {
             branding.setPortalBaseUrl(payload.get("portalBaseUrl").toString().trim());
         } else {
-            branding.setPortalBaseUrl("https://" + tenantId + ".smartcosec.com");
+            branding.setPortalBaseUrl("https://www.smartcosec.com");
         }
         if (payload.containsKey("supportEmail") && payload.get("supportEmail") != null && !payload.get("supportEmail").toString().trim().isEmpty()) {
             branding.setSupportEmail(payload.get("supportEmail").toString().trim());

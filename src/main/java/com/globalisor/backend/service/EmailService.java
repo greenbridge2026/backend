@@ -39,7 +39,7 @@ public class EmailService {
     @Value("${mail.from-name:Globalisor Corporate Services}")
     private String mailFromName;
 
-    @Value("${mail.portal-base-url:http://localhost:5173}")
+    @Value("${mail.portal-base-url:https://www.smartcosec.com}")
     private String portalBaseUrl;
 
     @Autowired
@@ -186,7 +186,10 @@ public class EmailService {
             try {
                 com.globalisor.backend.model.TenantConfig tc = tenantConfigService.getDecryptedConfig(data.get("tenantId").toString());
                 if (tc != null && tc.getBranding() != null && tc.getBranding().getPortalBaseUrl() != null && !tc.getBranding().getPortalBaseUrl().trim().isEmpty()) {
-                    effectivePortalBaseUrl = tc.getBranding().getPortalBaseUrl().trim();
+                    String candidateUrl = tc.getBranding().getPortalBaseUrl().trim().replaceAll("/+$", "");
+                    if (!candidateUrl.contains("localhost") && !candidateUrl.contains("127.0.0.1")) {
+                        effectivePortalBaseUrl = candidateUrl;
+                    }
                 }
             } catch (Exception e) {}
         }
