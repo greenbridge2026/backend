@@ -10,6 +10,8 @@ import com.globalisor.backend.model.Blog;
 import com.globalisor.backend.model.ClientDocument;
 import com.globalisor.backend.model.StaticContent;
 import com.globalisor.backend.repository.*;
+import com.globalisor.backend.security.TenantContext;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -26,6 +28,9 @@ import com.globalisor.backend.websocket.ChatWebSocketHandler;
 @RestController
 @RequestMapping("/api")
 public class MigratedEndpointsController {
+
+    @Autowired(required = false)
+    private HttpServletRequest httpServletRequest;
 
     @Autowired
     ChatWebSocketHandler chatWebSocketHandler;
@@ -257,7 +262,10 @@ public class MigratedEndpointsController {
     // --- KYC ENDPOINTS ---
     @GetMapping("/kyc")
     public ResponseEntity<List<Map<String, Object>>> getAllKyc() {
-        List<Kyc> kycList = kycRepository.findAll();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        List<Kyc> kycList = kycRepository.findAll().stream()
+                .filter(k -> TenantContext.matchesTenant(k.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
         Set<String> clientIds = kycList.stream()
                 .map(Kyc::getClientId)
                 .filter(Objects::nonNull)
@@ -639,6 +647,7 @@ public class MigratedEndpointsController {
     public ResponseEntity<List<Map<String, Object>>> getAllDocuments(
             @RequestParam(value = "clientId", required = false) String clientId,
             @RequestParam(value = "companyName", required = false) String filterCompanyName) {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
         List<ClientDocument> documents;
         if (clientId != null && !clientId.trim().isEmpty()) {
             documents = clientDocumentRepository.findByClientId(clientId.trim());
@@ -650,7 +659,12 @@ public class MigratedEndpointsController {
         } else {
             documents = clientDocumentRepository.findAll();
         }
-        List<Requirement> requirements = requirementRepository.findAll();
+        documents = documents.stream()
+                .filter(d -> TenantContext.matchesTenant(d.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
+        List<Requirement> requirements = requirementRepository.findAll().stream()
+                .filter(r -> TenantContext.matchesTenant(r.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
 
         Set<String> clientIds = documents.stream()
                 .map(ClientDocument::getClientId)
@@ -1285,6 +1299,16 @@ public class MigratedEndpointsController {
 
     @GetMapping("/messages/conversations")
     public ResponseEntity<List<Map<String, Object>>> getConversations(@RequestParam(required = false) String userId) {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        Set<String> tenantUserIds = null;
+        if (!"globalisor".equalsIgnoreCase(activeTenant)) {
+            tenantUserIds = userRepository.findAll().stream()
+                    .filter(u -> TenantContext.matchesTenant(u.getTenantId(), activeTenant))
+                    .map(User::getId)
+                    .filter(Objects::nonNull)
+                    .collect(Collectors.toSet());
+        }
+
         List<Message> allMessages = messageRepository.findAll();
         Map<String, Message> latestMessagePerConv = new HashMap<>();
         Map<String, Integer> unreadCountPerConv = new HashMap<>();
@@ -1293,6 +1317,21 @@ public class MigratedEndpointsController {
         for (Message m : allMessages) {
             String convId = m.getClientId();
             if (convId == null || convId.trim().isEmpty()) continue;
+
+            if (tenantUserIds != null) {
+                boolean belongsToTenant = tenantUserIds.contains(convId) ||
+                        (m.getSenderId() != null && tenantUserIds.contains(m.getSenderId()));
+                if (!belongsToTenant && convId.startsWith("team_chat_")) {
+                    String[] parts = convId.substring("team_chat_".length()).split("_");
+                    for (String p : parts) {
+                        if (tenantUserIds.contains(p)) {
+                            belongsToTenant = true;
+                            break;
+                        }
+                    }
+                }
+                if (!belongsToTenant) continue;
+            }
 
             String canonicalConvId = convId;
             if (convId.startsWith("team_chat_")) {
@@ -1596,11 +1635,19 @@ public class MigratedEndpointsController {
             @RequestParam(value = "queue", required = false) String queueFilter,
             @RequestParam(value = "includeMigrated", defaultValue = "false") boolean includeMigrated,
             @RequestParam(value = "all", defaultValue = "false") boolean includeAll) {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
         List<Requirement> activeRequirements = requirementRepository.findAllLightweight();
         List<Onboarding> activeOnboardings = onboardingRepository.findAllLightweight();
 
         if (activeRequirements == null) activeRequirements = Collections.emptyList();
         if (activeOnboardings == null) activeOnboardings = Collections.emptyList();
+
+        activeRequirements = activeRequirements.stream()
+                .filter(r -> TenantContext.matchesTenant(r.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
+        activeOnboardings = activeOnboardings.stream()
+                .filter(o -> TenantContext.matchesTenant(o.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
 
         Set<String> allClientIds = new HashSet<>();
         for (Requirement r : activeRequirements) {

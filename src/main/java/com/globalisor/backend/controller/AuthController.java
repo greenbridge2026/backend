@@ -132,12 +132,17 @@ public class AuthController {
         String role = user.getRole() != null ? user.getRole().toUpperCase() : "CLIENT";
         if (role.startsWith("ROLE_")) role = role.substring(5);
 
+        String userTenantId = (user.getTenantId() != null && !user.getTenantId().trim().isEmpty())
+                ? user.getTenantId().trim().toLowerCase()
+                : "globalisor";
+
         JwtResponse jwtResp = new JwtResponse(jwt,
                 user.getId(),
                 user.getEmail(),
                 user.getFirstName() != null ? user.getFirstName() : "",
                 user.getLastName() != null ? user.getLastName() : "",
-                role);
+                role,
+                userTenantId);
 
         return ResponseEntity.ok(jwtResp);
     }

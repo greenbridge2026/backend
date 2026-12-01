@@ -285,6 +285,10 @@ public class EmailService {
             }
         }
 
+        if (metadata != null && metadata.containsKey("fromNameOverride") && metadata.get("fromNameOverride") != null) {
+            fromName = metadata.get("fromNameOverride").toString();
+        }
+
         boolean isSmtpConfigured = host != null && !host.trim().isEmpty();
 
         if (isSmtpConfigured) {
@@ -904,6 +908,76 @@ public class EmailService {
         sb.append("\nNeed assistance? Contact info@smartcosec.com\n");
         sb.append("Globalisor Corporate Services · Singapore Regulated Filing Agent\n");
         return sb.toString();
+    }
+
+    /**
+     * Dispatches onboarding & credential email to a newly onboarded organization Admin.
+     */
+    public boolean sendTenantWelcomeEmail(
+            String recipientEmail,
+            String tenantName,
+            String tenantId,
+            String apiKey,
+            String adminPassword,
+            String portalUrl
+    ) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+            return false;
+        }
+        String safeTenantName = (tenantName != null && !tenantName.trim().isEmpty()) ? tenantName.trim() : tenantId;
+        String safeAdminUrl = (portalUrl != null && !portalUrl.trim().isEmpty())
+                ? (portalUrl.trim().replaceAll("/+$", "") + "/admin")
+                : (portalBaseUrl.replaceAll("/+$", "") + "/admin");
+
+        String subject = "Welcome to SmartCoSec — Your Workspace for " + safeTenantName + " is Ready";
+
+        StringBuilder html = new StringBuilder();
+        html.append("<div style=\"font-family:Inter,Arial,sans-serif;max-width:600px;margin:0 auto;padding:24px;background:#f8fafc;color:#0f172a;\">");
+        html.append("<div style=\"background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;padding:32px;\">");
+        html.append("<h2 style=\"margin:0 0 8px;color:#0f172a;font-size:20px;\">Welcome to SmartCoSec</h2>");
+        html.append("<p style=\"margin:0 0 20px;color:#475569;font-size:14px;line-height:1.6;\">Your organization <strong>")
+                .append(escapeHtml(safeTenantName))
+                .append("</strong> has been set up on <strong>SmartCoSec</strong> — your all-in-one platform for Singapore company incorporation, corporate secretarial compliance, and client management.</p>");
+
+        html.append("<div style=\"background:#f1f5f9;border:1px solid #cbd5e1;border-radius:12px;padding:16px;margin-bottom:20px;\">");
+        html.append("<div style=\"font-size:11px;font-weight:700;text-transform:uppercase;color:#475569;margin-bottom:8px;\">Admin Portal Login Credentials</div>");
+        html.append("<p style=\"margin:4px 0;font-size:13px;\"><strong>Admin Portal:</strong> <a href=\"").append(escapeHtml(safeAdminUrl)).append("\">").append(escapeHtml(safeAdminUrl)).append("</a></p>");
+        html.append("<p style=\"margin:4px 0;font-size:13px;\"><strong>Admin Email:</strong> ").append(escapeHtml(recipientEmail.trim())).append("</p>");
+        if (adminPassword != null && !adminPassword.trim().isEmpty()) {
+            html.append("<p style=\"margin:4px 0;font-size:13px;\"><strong>Password:</strong> <code>").append(escapeHtml(adminPassword)).append("</code></p>");
+        }
+        html.append("</div>");
+
+        html.append("<p style=\"margin:0;font-size:12px;color:#64748b;\">Please keep your password secure and change it after signing in.</p>");
+        html.append("</div></div>");
+
+        StringBuilder text = new StringBuilder();
+        text.append("Welcome to SmartCoSec!\n\n");
+        text.append("Your organization ").append(safeTenantName)
+                .append(" has been set up on SmartCoSec — your all-in-one platform for Singapore company incorporation, corporate secretarial compliance, and client management.\n\n");
+        text.append("ADMIN PORTAL LOGIN:\n");
+        text.append("Admin Portal: ").append(safeAdminUrl).append("\n");
+        text.append("Admin Email:  ").append(recipientEmail.trim()).append("\n");
+        if (adminPassword != null && !adminPassword.trim().isEmpty()) {
+            text.append("Password:     ").append(adminPassword).append("\n");
+        }
+        text.append("\nPlease keep your password secure and change it after signing in.\n");
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("tenantId", "globalisor");
+        metadata.put("provisionedTenantId", tenantId);
+        metadata.put("fromNameOverride", "SmartCoSec");
+
+        return dispatchEmail(
+                recipientEmail.trim(),
+                safeTenantName + " Admin",
+                subject,
+                html.toString(),
+                text.toString(),
+                "TENANT_PROVISIONING",
+                tenantId,
+                metadata
+        );
     }
 
     private String escapeHtml(String input) {

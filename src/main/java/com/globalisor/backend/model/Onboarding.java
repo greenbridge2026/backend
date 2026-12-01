@@ -16,6 +16,8 @@ public class Onboarding {
     private String id;
     @Indexed
     private String clientId;
+    @Indexed
+    private String tenantId = "globalisor";
     private String displayClientId;
     private String clientEmail;
     private String clientName;

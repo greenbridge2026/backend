@@ -9,6 +9,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 
 import jakarta.annotation.PostConstruct;
@@ -29,6 +33,9 @@ public class TenantConfigService {
 
     @Autowired
     private EncryptionUtils encryptionUtils;
+
+    @Autowired(required = false)
+    private MongoTemplate mongoTemplate;
 
     @Value("${mail.host:}")
     private String defaultMailHost;
@@ -52,8 +59,34 @@ public class TenantConfigService {
     public void init() {
         try {
             ensureDefaultTenantInitialized("globalisor");
+            backfillLegacyTenantIds();
         } catch (Exception e) {
             logger.warn("Failed to auto-seed default globalisor tenant: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * Backfills missing/empty tenantId fields on legacy documents to "globalisor".
+     */
+    public void backfillLegacyTenantIds() {
+        if (mongoTemplate == null) return;
+        List<String> collections = Arrays.asList("users", "requirements", "onboarding", "kyc", "tasks", "client_documents");
+        Query missingTenantQuery = new Query(new Criteria().orOperator(
+                Criteria.where("tenantId").exists(false),
+                Criteria.where("tenantId").is(null),
+                Criteria.where("tenantId").is("")
+        ));
+        Update setGlobalisor = new Update().set("tenantId", "globalisor");
+
+        for (String collection : collections) {
+            try {
+                var result = mongoTemplate.updateMulti(missingTenantQuery, setGlobalisor, collection);
+                if (result.getModifiedCount() > 0) {
+                    logger.info("Backfilled tenantId='globalisor' on {} legacy records in [{}]", result.getModifiedCount(), collection);
+                }
+            } catch (Exception e) {
+                logger.warn("Could not backfill tenantId on collection [{}]: {}", collection, e.getMessage());
+            }
         }
     }
 

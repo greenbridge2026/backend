@@ -16,6 +16,7 @@ public class UserDetailsImpl implements UserDetails {
     private String email;
     private String firstName;
     private String lastName;
+    private String tenantId;
 
     @JsonIgnore
     private String password;
@@ -23,12 +24,13 @@ public class UserDetailsImpl implements UserDetails {
     private Collection<? extends GrantedAuthority> authorities;
 
     public UserDetailsImpl(String id, String email, String password, String firstName, String lastName,
-                           Collection<? extends GrantedAuthority> authorities) {
+                           String tenantId, Collection<? extends GrantedAuthority> authorities) {
         this.id = id;
         this.email = email;
         this.password = password;
         this.firstName = firstName;
         this.lastName = lastName;
+        this.tenantId = (tenantId == null || tenantId.trim().isEmpty()) ? "globalisor" : tenantId.trim().toLowerCase();
         this.authorities = authorities;
     }
 
@@ -41,6 +43,7 @@ public class UserDetailsImpl implements UserDetails {
                 user.getPassword(),
                 user.getFirstName(),
                 user.getLastName(),
+                user.getTenantId(),
                 authorities);
     }
 
@@ -63,6 +66,10 @@ public class UserDetailsImpl implements UserDetails {
     
     public String getLastName() {
         return lastName;
+    }
+
+    public String getTenantId() {
+        return tenantId;
     }
 
     @Override

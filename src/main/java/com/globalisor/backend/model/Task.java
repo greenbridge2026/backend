@@ -32,6 +32,8 @@ public class Task {
 
     @Indexed
     private String clientId;
+    @Indexed
+    private String tenantId = "globalisor";
     private String clientName;
     private String clientEmail;
     

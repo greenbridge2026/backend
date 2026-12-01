@@ -2,7 +2,9 @@ package com.globalisor.backend.controller;
 
 import com.globalisor.backend.model.*;
 import com.globalisor.backend.repository.*;
+import com.globalisor.backend.security.TenantContext;
 import com.globalisor.backend.websocket.ChatWebSocketHandler;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -13,6 +15,9 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/api/messages")
 public class MessagesEnhancementController {
+
+    @Autowired(required = false)
+    private HttpServletRequest httpServletRequest;
 
     @Autowired
     private GroupChatRepository groupChatRepository;
@@ -270,7 +275,10 @@ public class MessagesEnhancementController {
 
     @GetMapping("/users")
     public ResponseEntity<List<Map<String, Object>>> getAllUsers() {
-        List<User> users = userRepository.findAll();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        List<User> users = userRepository.findAll().stream()
+                .filter(u -> TenantContext.matchesTenant(u.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
         List<Map<String, Object>> userList = new ArrayList<>();
         
         for (User u : users) {

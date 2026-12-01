@@ -16,6 +16,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import com.globalisor.backend.security.UserDetailsImpl;
 import com.globalisor.backend.security.EncryptionUtils;
+import com.globalisor.backend.security.TenantContext;
+import jakarta.servlet.http.HttpServletRequest;
 import com.globalisor.backend.model.Onboarding;
 import com.globalisor.backend.model.Kyc;
 import com.globalisor.backend.model.Compliance;
@@ -41,6 +43,9 @@ import java.util.stream.Collectors;
 @RestController
 @RequestMapping("/api")
 public class AdminController {
+
+    @Autowired(required = false)
+    private HttpServletRequest httpServletRequest;
 
     @Autowired
     private com.globalisor.backend.service.TaskService taskService;
@@ -583,8 +588,10 @@ public class AdminController {
 
     @GetMapping("/admin/applications/pending")
     public ResponseEntity<?> getPendingApplications() {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
         List<Requirement> requirements = requirementRepository.findAll();
         List<Requirement> pendingReqs = requirements.stream()
+                .filter(r -> TenantContext.matchesTenant(r.getTenantId(), activeTenant))
                 .filter(r -> {
                     String s = r.getStatus() != null ? r.getStatus().toLowerCase() : "";
                     return !s.contains("approved") && !s.contains("completed") && !s.contains("rejected");
@@ -1493,6 +1500,7 @@ public class AdminController {
 
         User staff = new User(firstName, lastName, email, encodedPassword);
         staff.setRole("STAFF");
+        staff.setTenantId(TenantContext.resolveTenantId(httpServletRequest));
         staff.setPlainPassword(rawPassword);
         staff.setDepartment(department);
         staff.setDesignation(designation);
@@ -1531,10 +1539,11 @@ public class AdminController {
 
     @GetMapping("/admin/staff")
     public ResponseEntity<?> getStaff() {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
         List<User> users = userRepository.findAll();
         List<Map<String, Object>> staffList = new ArrayList<>();
         for (User u : users) {
-            if ("STAFF".equalsIgnoreCase(u.getRole())) {
+            if ("STAFF".equalsIgnoreCase(u.getRole()) && TenantContext.matchesTenant(u.getTenantId(), activeTenant)) {
                 Map<String, Object> staff = new HashMap<>();
                 staff.put("id", u.getId());
                 staff.put("firstName", u.getFirstName());
@@ -1682,9 +1691,13 @@ public class AdminController {
             @RequestParam(value = "size", defaultValue = "10") int size,
             @RequestParam(value = "search", required = false) String search) {
 
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
         List<User> users = userRepository.findAll();
 
         List<User> clients = users.stream().filter(u -> {
+            if (!TenantContext.matchesTenant(u.getTenantId(), activeTenant)) {
+                return false;
+            }
             String role = u.getRole();
             if (role != null) {
                 String trimmedRole = role.trim();
@@ -1949,10 +1962,12 @@ public class AdminController {
             rawPassword = "Glob-" + randomNum;
         }
 
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
         String encodedPassword = encoder.encode(rawPassword);
         User client = new User(firstName, lastName, email, encodedPassword);
         client.setId("C-" + System.currentTimeMillis());
         client.setRole("USER");
+        client.setTenantId(activeTenant);
         client.setPlainPassword(rawPassword);
         client.setCompanyName(companyName != null && !companyName.isEmpty() ? companyName : firstName + " Venture Pte. Ltd.");
         client.setPhone(phone);
@@ -1962,6 +1977,7 @@ public class AdminController {
         Requirement req = new Requirement();
         req.setId("SRV-" + System.currentTimeMillis());
         req.setUserId(client.getId());
+        req.setTenantId(activeTenant);
         req.setStatus("approved");
         req.setStaff("Unassigned");
         Map<String, Object> data = new HashMap<>();
@@ -1975,6 +1991,7 @@ public class AdminController {
         Kyc kyc = new Kyc();
         kyc.setId("KYC-" + System.currentTimeMillis());
         kyc.setClientId(client.getId());
+        kyc.setTenantId(activeTenant);
         kyc.setName(client.getFirstName() + " " + client.getLastName());
         kyc.setIdType("Passport / NRIC");
         kyc.setIdNum("Pending Submission");
@@ -2000,6 +2017,7 @@ public class AdminController {
         // Auto-initialize Onboarding
         Onboarding ob = new Onboarding();
         ob.setClientId(client.getId());
+        ob.setTenantId(activeTenant);
         ob.setClientName(client.getFirstName() + " " + client.getLastName());
         ob.setClientEmail(client.getEmail());
         ob.setStatus("in_progress");
@@ -2032,6 +2050,119 @@ public class AdminController {
         response.put("loginUrl", "/login.html");
 
         return ResponseEntity.ok(response);
+    }
+
+    @PostMapping("/admin/clients/bulk-import")
+    public ResponseEntity<?> bulkImportClients(@RequestBody Map<String, Object> payload) {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        Object rawClients = payload != null ? payload.get("clients") : null;
+        if (!(rawClients instanceof List<?> clientRows) || clientRows.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "No client rows provided."));
+        }
+
+        int imported = 0;
+        int skipped = 0;
+        List<String> errors = new ArrayList<>();
+
+        for (int idx = 0; idx < clientRows.size(); idx++) {
+            Object rowObj = clientRows.get(idx);
+            if (!(rowObj instanceof Map<?, ?> row)) {
+                skipped++;
+                continue;
+            }
+            String email = row.get("email") != null ? row.get("email").toString().trim().toLowerCase() : "";
+            String firstName = row.get("firstName") != null ? row.get("firstName").toString().trim() : "";
+            String lastName = row.get("lastName") != null ? row.get("lastName").toString().trim() : "";
+            String companyName = row.get("companyName") != null ? row.get("companyName").toString().trim() : "";
+            String phone = row.get("phone") != null ? row.get("phone").toString().trim() : "";
+            String uen = row.get("uen") != null ? row.get("uen").toString().trim() : "";
+            String rawPassword = row.get("password") != null ? row.get("password").toString().trim() : "";
+
+            if (email.isEmpty()) {
+                skipped++;
+                errors.add("Row " + (idx + 1) + ": missing email");
+                continue;
+            }
+            if (firstName.isEmpty()) {
+                firstName = !companyName.isEmpty() ? companyName : email.split("@")[0];
+            }
+
+            try {
+                String encEmail = encryptionUtils != null ? encryptionUtils.encryptQueryable(email) : email;
+                if (userRepository.findByEmail(encEmail).isPresent() || userRepository.findByEmailIgnoreCase(email).isPresent()) {
+                    skipped++;
+                    errors.add("Row " + (idx + 1) + " (" + email + "): already exists");
+                    continue;
+                }
+
+                if (rawPassword.isEmpty()) {
+                    int randomNum = (int) (Math.random() * 9000) + 1000;
+                    rawPassword = "Glob-" + randomNum;
+                }
+
+                long ts = System.currentTimeMillis() + idx;
+                User client = new User(firstName, lastName, email, encoder.encode(rawPassword));
+                client.setId("C-" + ts);
+                client.setRole("USER");
+                client.setStatus("ACTIVE");
+                client.setTenantId(activeTenant);
+                client.setPlainPassword(rawPassword);
+                client.setCompanyName(!companyName.isEmpty() ? companyName : firstName + " Pte. Ltd.");
+                client.setPhone(phone);
+                userRepository.save(client);
+
+                Requirement req = new Requirement();
+                req.setId("SRV-" + ts);
+                req.setUserId(client.getId());
+                req.setTenantId(activeTenant);
+                req.setStatus("approved");
+                req.setStaff("Unassigned");
+                Map<String, Object> data = new HashMap<>();
+                data.put("names", Arrays.asList(client.getCompanyName()));
+                data.put("serviceType", "Company Incorporation");
+                if (!uen.isEmpty()) data.put("uen", uen);
+                req.setData(data);
+                req.setUpdatedAt(new Date());
+                requirementRepository.save(req);
+
+                Kyc kyc = new Kyc();
+                kyc.setId("KYC-" + ts);
+                kyc.setClientId(client.getId());
+                kyc.setTenantId(activeTenant);
+                kyc.setName((firstName + " " + lastName).trim());
+                kyc.setIdType("Passport / NRIC");
+                kyc.setIdNum("Pending Submission");
+                kyc.setNation("Singapore");
+                kyc.setStatus("pending");
+                kyc.setRisk("Low");
+                kyc.setLastUpdated(System.currentTimeMillis());
+                kycRepository.save(kyc);
+
+                Onboarding ob = new Onboarding();
+                ob.setClientId(client.getId());
+                ob.setTenantId(activeTenant);
+                ob.setClientName((firstName + " " + lastName).trim());
+                ob.setClientEmail(client.getEmail());
+                ob.setStatus("in_progress");
+                ob.setPortalActivated(true);
+                ob.setProgressPercent(10);
+                ob.setUpdatedAt(System.currentTimeMillis());
+                onboardingRepository.save(ob);
+
+                imported++;
+            } catch (Exception e) {
+                skipped++;
+                errors.add("Row " + (idx + 1) + " (" + email + "): " + e.getMessage());
+            }
+        }
+
+        Map<String, Object> res = new HashMap<>();
+        res.put("imported", imported);
+        res.put("skipped", skipped);
+        res.put("total", clientRows.size());
+        res.put("errors", errors);
+        res.put("tenantId", activeTenant);
+        return ResponseEntity.ok(res);
     }
 
     @PostMapping("/admin/clients/{id}/reset-password")
@@ -2153,9 +2284,10 @@ public class AdminController {
 
     @GetMapping("/admin/staff-list")
     public ResponseEntity<?> getStaffList() {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
         List<User> users = userRepository.findAll();
         List<Map<String, Object>> staffList = users.stream()
-                .filter(u -> "STAFF".equalsIgnoreCase(u.getRole()))
+                .filter(u -> "STAFF".equalsIgnoreCase(u.getRole()) && TenantContext.matchesTenant(u.getTenantId(), activeTenant))
                 .map(u -> {
                     Map<String, Object> map = new HashMap<>();
                     String name = ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim();

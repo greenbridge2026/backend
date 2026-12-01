@@ -1,13 +1,17 @@
 package com.globalisor.backend.controller;
 
 import com.globalisor.backend.model.Task;
+import com.globalisor.backend.security.TenantContext;
 import com.globalisor.backend.service.TaskService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/tasks")
@@ -16,6 +20,9 @@ public class TaskController {
 
     @Autowired
     private TaskService taskService;
+
+    @Autowired(required = false)
+    private HttpServletRequest httpServletRequest;
 
     @GetMapping
     public ResponseEntity<List<Task>> getAllTasks(
@@ -29,7 +36,12 @@ public class TaskController {
             @RequestParam(required = false) Boolean isInternal,
             @RequestParam(required = false) Integer completedDays
     ) {
-        return ResponseEntity.ok(taskService.getAllTasks(status, priority, category, clientId, companyName, assignedToId, taskScope, isInternal, completedDays));
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        List<Task> tasks = taskService.getAllTasks(status, priority, category, clientId, companyName, assignedToId, taskScope, isInternal, completedDays)
+                .stream()
+                .filter(t -> TenantContext.matchesTenant(t.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
+        return ResponseEntity.ok(tasks);
     }
 
     @GetMapping("/form-options")
@@ -53,6 +65,7 @@ public class TaskController {
 
     @PostMapping
     public ResponseEntity<Task> createTask(@RequestBody Task task) {
+        task.setTenantId(TenantContext.resolveTenantId(httpServletRequest));
         Task created = taskService.createTask(task);
         return ResponseEntity.ok(created);
     }
@@ -150,7 +163,26 @@ public class TaskController {
 
     @GetMapping("/stats")
     public ResponseEntity<Map<String, Object>> getTaskStats() {
-        return ResponseEntity.ok(taskService.getTaskStats());
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if ("globalisor".equalsIgnoreCase(activeTenant)) {
+            return ResponseEntity.ok(taskService.getTaskStats());
+        }
+        List<Task> tenantTasks = taskService.getAllTasks(null, null, null, null, null, null, null, null, null)
+                .stream()
+                .filter(t -> TenantContext.matchesTenant(t.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
+        Map<String, Object> stats = new HashMap<>();
+        long total = tenantTasks.size();
+        long pending = tenantTasks.stream().filter(t -> "PENDING".equalsIgnoreCase(t.getStatus()) || "ASSIGNED".equalsIgnoreCase(t.getStatus())).count();
+        long inProgress = tenantTasks.stream().filter(t -> "IN_PROGRESS".equalsIgnoreCase(t.getStatus()) || "UNDER_REVIEW".equalsIgnoreCase(t.getStatus())).count();
+        long completed = tenantTasks.stream().filter(t -> "COMPLETED".equalsIgnoreCase(t.getStatus()) || "RESOLVED".equalsIgnoreCase(t.getStatus())).count();
+        long urgent = tenantTasks.stream().filter(t -> "URGENT".equalsIgnoreCase(t.getPriority()) || "HIGH".equalsIgnoreCase(t.getPriority())).count();
+        stats.put("total", total);
+        stats.put("pending", pending);
+        stats.put("inProgress", inProgress);
+        stats.put("completed", completed);
+        stats.put("urgent", urgent);
+        return ResponseEntity.ok(stats);
     }
 
     @DeleteMapping("/{id}")
@@ -202,7 +234,11 @@ public class TaskController {
 
     @GetMapping("/reminders/due")
     public ResponseEntity<List<Task>> getDueReminders(@RequestParam(required = false) String staffId) {
-        return ResponseEntity.ok(taskService.getDueReminders(staffId));
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        List<Task> due = taskService.getDueReminders(staffId).stream()
+                .filter(t -> TenantContext.matchesTenant(t.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
+        return ResponseEntity.ok(due);
     }
 
     @SuppressWarnings("unchecked")

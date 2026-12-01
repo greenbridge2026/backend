@@ -14,6 +14,8 @@ public class Kyc {
     private String id;
     @Indexed
     private String clientId;
+    @Indexed
+    private String tenantId = "globalisor";
     private String name;
     private String idType;
     private String idNum;

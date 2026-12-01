@@ -1,15 +1,20 @@
 package com.globalisor.backend.controller;
 
 import com.globalisor.backend.model.TenantConfig;
+import com.globalisor.backend.model.User;
+import com.globalisor.backend.repository.UserRepository;
+import com.globalisor.backend.security.EncryptionUtils;
 import com.globalisor.backend.service.EmailService;
 import com.globalisor.backend.service.TenantConfigService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 @CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
@@ -21,6 +26,15 @@ public class TenantConfigController {
 
     @Autowired
     private EmailService emailService;
+
+    @Autowired
+    private UserRepository userRepository;
+
+    @Autowired
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired(required = false)
+    private EncryptionUtils encryptionUtils;
 
     /**
      * List all tenants with masked credentials
@@ -84,13 +98,84 @@ public class TenantConfigController {
     }
 
     /**
-     * Super Admin: Provision a brand new tenant organization
+     * Super Admin: Provision a brand new tenant organization (+ optional Admin user & welcome email)
      */
     @PostMapping
     public ResponseEntity<?> createTenant(@RequestBody Map<String, Object> payload) {
         try {
+            // Auto-derive tenantId from tenantName if omitted
+            if ((!payload.containsKey("tenantId") || payload.get("tenantId") == null || payload.get("tenantId").toString().trim().isEmpty())
+                    && payload.get("tenantName") != null) {
+                String derived = payload.get("tenantName").toString().trim().toLowerCase()
+                        .replaceAll("[^a-z0-9]+", "-")
+                        .replaceAll("^-+|-+$", "");
+                payload.put("tenantId", derived);
+            }
+
             TenantConfig created = tenantConfigService.createTenant(payload);
-            return ResponseEntity.ok(created);
+
+            String adminEmail = payload.get("adminEmail") != null ? payload.get("adminEmail").toString().trim().toLowerCase() : "";
+            String adminPassword = payload.get("adminPassword") != null ? payload.get("adminPassword").toString() : "";
+            boolean sendEmail = !Boolean.FALSE.equals(payload.get("sendWelcomeEmail"));
+
+            boolean adminUserCreated = false;
+            boolean welcomeEmailDispatched = false;
+
+            if (!adminEmail.isEmpty()) {
+                User adminUser = null;
+                if (encryptionUtils != null) {
+                    try {
+                        String encEmail = encryptionUtils.encryptQueryable(adminEmail);
+                        if (encEmail != null) {
+                            adminUser = userRepository.findByEmail(encEmail).orElse(null);
+                        }
+                    } catch (Exception ignored) {}
+                }
+                if (adminUser == null) {
+                    adminUser = userRepository.findByEmailIgnoreCase(adminEmail)
+                            .orElseGet(() -> userRepository.findByEmail(adminEmail).orElse(null));
+                }
+                if (adminUser == null) {
+                    adminUser = new User();
+                }
+
+                adminUser.setEmail(adminEmail);
+                adminUser.setFirstName(created.getTenantName());
+                adminUser.setLastName("Admin");
+                adminUser.setCompanyName(created.getTenantName());
+                adminUser.setRole("ADMIN");
+                adminUser.setStatus("ACTIVE");
+                adminUser.setTenantId(created.getTenantId());
+                if (!adminPassword.isEmpty()) {
+                    adminUser.setPassword(passwordEncoder.encode(adminPassword));
+                    adminUser.setPlainPassword(adminPassword);
+                }
+                userRepository.save(adminUser);
+                adminUserCreated = true;
+
+                if (sendEmail) {
+                    String explicitPortalUrl = payload.get("portalBaseUrl") != null ? payload.get("portalBaseUrl").toString().trim() : "";
+                    welcomeEmailDispatched = emailService.sendTenantWelcomeEmail(
+                            adminEmail,
+                            created.getTenantName(),
+                            created.getTenantId(),
+                            created.getApiKey(),
+                            adminPassword,
+                            explicitPortalUrl.isEmpty() ? null : explicitPortalUrl
+                    );
+                }
+            }
+
+            Map<String, Object> res = new HashMap<>();
+            res.put("tenantId", created.getTenantId());
+            res.put("tenantName", created.getTenantName());
+            res.put("apiKey", created.getApiKey());
+            res.put("status", created.getStatus());
+            res.put("branding", created.getBranding());
+            res.put("adminEmail", adminEmail);
+            res.put("adminUserCreated", adminUserCreated);
+            res.put("welcomeEmailDispatched", welcomeEmailDispatched);
+            return ResponseEntity.ok(res);
         } catch (IllegalArgumentException e) {
             Map<String, Object> err = new HashMap<>();
             err.put("error", e.getMessage());

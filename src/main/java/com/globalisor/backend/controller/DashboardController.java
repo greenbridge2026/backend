@@ -16,7 +16,9 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import com.globalisor.backend.security.TenantContext;
 import com.globalisor.backend.websocket.ChatWebSocketHandler;
+import jakarta.servlet.http.HttpServletRequest;
 
 @CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
@@ -41,6 +43,9 @@ public class DashboardController {
     @Autowired
     ChatWebSocketHandler chatWebSocketHandler;
 
+    @Autowired(required = false)
+    private HttpServletRequest httpServletRequest;
+
     private static class CachedCounts {
         final long totalTasksCount;
         final long activeTasksCount;
@@ -59,7 +64,7 @@ public class DashboardController {
         }
     }
 
-    private volatile CachedCounts cachedCounts = null;
+    private final java.util.concurrent.ConcurrentHashMap<String, CachedCounts> cachedCountsByTenant = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long COUNTS_CACHE_TTL_MS = 15000L; // 15 seconds cache for heavy count queries
 
     @GetMapping
@@ -70,14 +75,20 @@ public class DashboardController {
             @RequestParam(value = "status", required = false) String status,
             @RequestParam(value = "staff", required = false) String staff) {
         
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+
         // Use lightweight projection to fetch only needed fields, skipping heavy base64 and files
-        List<User> allUsers = userRepository.findAllForDashboard();
+        List<User> allUsers = userRepository.findAllForDashboard().stream()
+                .filter(u -> TenantContext.matchesTenant(u.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
         Set<String> activeStaffNames = allUsers.stream()
                 .filter(u -> "STAFF".equalsIgnoreCase(u.getRole()))
                 .map(u -> ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim().toLowerCase())
                 .collect(Collectors.toSet());
 
-        List<Requirement> requirements = requirementRepository.findAllForDashboard();
+        List<Requirement> requirements = requirementRepository.findAllForDashboard().stream()
+                .filter(r -> TenantContext.matchesTenant(r.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
 
         // 1-pass indexing of requirements by userId and email for O(1) matching (avoids O(N*M) scanning)
         Map<String, List<Requirement>> reqsByUserId = new HashMap<>();
@@ -251,17 +262,41 @@ public class DashboardController {
 
         long activeClientsCount = users.stream().filter(u -> "ACTIVE".equalsIgnoreCase(u.getStatus()) || u.getStatus() == null).count();
 
-        // Cached counts to avoid multiple remote Mongo round-trips per pagination request
+        // Cached counts per tenant to avoid multiple remote Mongo round-trips per pagination request
         long now = System.currentTimeMillis();
-        CachedCounts counts = this.cachedCounts;
+        CachedCounts counts = this.cachedCountsByTenant.get(activeTenant);
         if (counts == null || (now - counts.timestamp) > COUNTS_CACHE_TTL_MS) {
-            long totalTasksCount = taskRepository != null ? taskRepository.count() : 0L;
-            long activeTasksCount = taskRepository != null ? taskRepository.countByStatusIn(Arrays.asList("PENDING", "ASSIGNED", "IN_PROGRESS", "WAITING_CLIENT_INPUT", "UNDER_REVIEW")) : 0L;
-            long completedTasksCount = taskRepository != null ? taskRepository.countByStatusIn(Arrays.asList("COMPLETED", "RESOLVED")) : 0L;
-            long pendingKycCount = kycRepository != null ? kycRepository.count() : 0L;
-            long totalCompliancesCount = complianceRepository != null ? complianceRepository.count() : 0L;
+            long totalTasksCount = 0L;
+            long activeTasksCount = 0L;
+            long completedTasksCount = 0L;
+            long pendingKycCount = 0L;
+            long totalCompliancesCount = 0L;
+
+            if ("globalisor".equalsIgnoreCase(activeTenant)) {
+                totalTasksCount = taskRepository != null ? taskRepository.count() : 0L;
+                activeTasksCount = taskRepository != null ? taskRepository.countByStatusIn(Arrays.asList("PENDING", "ASSIGNED", "IN_PROGRESS", "WAITING_CLIENT_INPUT", "UNDER_REVIEW")) : 0L;
+                completedTasksCount = taskRepository != null ? taskRepository.countByStatusIn(Arrays.asList("COMPLETED", "RESOLVED")) : 0L;
+                pendingKycCount = kycRepository != null ? kycRepository.count() : 0L;
+                totalCompliancesCount = complianceRepository != null ? complianceRepository.count() : 0L;
+            } else {
+                if (taskRepository != null) {
+                    List<com.globalisor.backend.model.Task> tenantTasks = taskRepository.findAll().stream()
+                            .filter(t -> TenantContext.matchesTenant(t.getTenantId(), activeTenant))
+                            .collect(Collectors.toList());
+                    totalTasksCount = tenantTasks.size();
+                    Set<String> activeStatuses = new HashSet<>(Arrays.asList("PENDING", "ASSIGNED", "IN_PROGRESS", "WAITING_CLIENT_INPUT", "UNDER_REVIEW"));
+                    Set<String> completedStatuses = new HashSet<>(Arrays.asList("COMPLETED", "RESOLVED"));
+                    activeTasksCount = tenantTasks.stream().filter(t -> t.getStatus() != null && activeStatuses.contains(t.getStatus().toUpperCase())).count();
+                    completedTasksCount = tenantTasks.stream().filter(t -> t.getStatus() != null && completedStatuses.contains(t.getStatus().toUpperCase())).count();
+                }
+                if (kycRepository != null) {
+                    pendingKycCount = kycRepository.findAll().stream()
+                            .filter(k -> TenantContext.matchesTenant(k.getTenantId(), activeTenant))
+                            .count();
+                }
+            }
             counts = new CachedCounts(totalTasksCount, activeTasksCount, completedTasksCount, pendingKycCount, totalCompliancesCount, now);
-            this.cachedCounts = counts;
+            this.cachedCountsByTenant.put(activeTenant, counts);
         }
 
         Map<String, Object> stats = new HashMap<>();

@@ -21,6 +21,8 @@ public class User {
     private String role = "USER";
     @Indexed
     private String status = "ACTIVE";
+    @Indexed
+    private String tenantId = "globalisor";
     private String plainPassword;
     private Long lastSeenTime;
     private Long lastLoginTime;
