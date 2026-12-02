@@ -1451,6 +1451,81 @@ public class AdminController {
         return ResponseEntity.ok(resp);
     }
 
+    @PostMapping(value = {"/applications/{id}/resend-approval-email", "/admin/applications/{id}/resend-approval-email"})
+    public ResponseEntity<?> resendApprovalEmail(@PathVariable String id) {
+        Optional<Requirement> reqOpt = findRequirementFlexible(id);
+        if (reqOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        Requirement req = reqOpt.get();
+
+        String clientEmail = "";
+        String clientFullName = "";
+        String plainPassword = "Glob-8822";
+
+        Optional<User> clientOpt = req.getUserId() != null ? userRepository.findById(req.getUserId()) : Optional.empty();
+        if (clientOpt.isPresent()) {
+            User client = clientOpt.get();
+            clientEmail = client.getEmail() != null ? client.getEmail() : "";
+            clientFullName = ((client.getFirstName() != null ? client.getFirstName() : "") + " " + (client.getLastName() != null ? client.getLastName() : "")).trim();
+            if (client.getPlainPassword() != null && !client.getPlainPassword().isEmpty()) {
+                plainPassword = client.getPlainPassword();
+            }
+        }
+
+        Map<String, Object> data = req.getData();
+        String companyName = "New Company";
+        if (data != null) {
+            if (data.get("names") instanceof List<?> names && !names.isEmpty() && names.get(0) != null) {
+                companyName = String.valueOf(names.get(0));
+            } else if (data.get("proposedCompanyNames") instanceof List<?> names && !names.isEmpty() && names.get(0) != null) {
+                companyName = String.valueOf(names.get(0));
+            } else if (data.get("companyName") != null) {
+                companyName = String.valueOf(data.get("companyName"));
+            }
+            Object contactObj = data.get("contact") instanceof Map ? data.get("contact") : data.get("applicant");
+            if (contactObj instanceof Map<?, ?> cm) {
+                if (clientEmail.isEmpty() && cm.get("email") != null) clientEmail = String.valueOf(cm.get("email")).trim();
+                if (clientFullName.isEmpty()) {
+                    String fn = cm.get("firstName") != null ? String.valueOf(cm.get("firstName")) : "";
+                    String ln = cm.get("lastName") != null ? String.valueOf(cm.get("lastName")) : "";
+                    clientFullName = (fn + " " + ln).trim();
+                    if (clientFullName.isEmpty() && cm.get("name") != null) clientFullName = String.valueOf(cm.get("name")).trim();
+                }
+            }
+            if (clientEmail.isEmpty() && data.get("email") != null) {
+                clientEmail = String.valueOf(data.get("email")).trim();
+            }
+        }
+
+        if (clientEmail.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Client email address not found for this application."));
+        }
+
+        String magicToken = "";
+        if (jwtUtils != null) {
+            magicToken = jwtUtils.generateTokenFromEmail(req.getUserId() != null ? req.getUserId() : clientEmail);
+        }
+        String appRef = req.getApplicationReferenceNo() != null ? req.getApplicationReferenceNo() : id;
+
+        boolean dispatched = emailService != null && emailService.sendApplicationApprovedDocumentRequestEmail(
+                clientEmail,
+                clientFullName,
+                companyName,
+                appRef,
+                plainPassword,
+                magicToken,
+                data
+        );
+
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "emailDispatched", dispatched,
+                "recipientEmail", clientEmail,
+                "companyName", companyName
+        ));
+    }
+
     @PostMapping(value = {"/applications/{id}/pickup", "/admin/applications/{id}/pickup"})
     public ResponseEntity<?> pickupApplication(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body) {
         Optional<Requirement> reqOpt = findRequirementFlexible(id);
