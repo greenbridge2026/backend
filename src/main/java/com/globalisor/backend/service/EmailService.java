@@ -1148,6 +1148,92 @@ public class EmailService {
         );
     }
 
+    /**
+     * Dispatches (or retriggers) an email notifying the client that statutory incorporation documents
+     * are ready for review and e-signature in the Client Portal.
+     */
+    public boolean sendDraftDocumentsSignatureEmail(
+            String recipientEmail,
+            String clientName,
+            String companyName,
+            String applicationRef,
+            List<String> documentTitles,
+            String tenantId
+    ) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+            logger.warn("Cannot send draft signature email: recipient email is missing.");
+            return false;
+        }
+
+        String safeName = (clientName != null && !clientName.trim().isEmpty()) ? clientName.trim() : "Valued Client";
+        String safeCompany = (companyName != null && !companyName.trim().isEmpty()) ? companyName.trim() : "Your Company";
+        String safeRef = (applicationRef != null && !applicationRef.trim().isEmpty()) ? applicationRef.trim() : "APP-PENDING";
+        int docCount = (documentTitles != null) ? documentTitles.size() : 0;
+
+        String effectivePortalBaseUrl = portalBaseUrl;
+        if (tenantId != null && !tenantId.trim().isEmpty() && tenantConfigService != null) {
+            try {
+                TenantConfig tc = tenantConfigService.getDecryptedConfig(tenantId.trim());
+                if (tc != null && tc.getBranding() != null && tc.getBranding().getPortalBaseUrl() != null && !tc.getBranding().getPortalBaseUrl().trim().isEmpty()) {
+                    String candidate = tc.getBranding().getPortalBaseUrl().trim().replaceAll("/+$", "");
+                    if (!candidate.contains("localhost") && !candidate.contains("127.0.0.1")) {
+                        effectivePortalBaseUrl = candidate;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        String portalUrl = effectivePortalBaseUrl + "/client/portal.html";
+
+        String subject = "Action Required: Sign Incorporation Documents [" + safeRef + " - " + safeCompany + "]";
+
+        StringBuilder listHtml = new StringBuilder();
+        StringBuilder listText = new StringBuilder();
+        if (documentTitles != null && !documentTitles.isEmpty()) {
+            listHtml.append("<ul style=\"margin:12px 0;padding-left:20px;color:#334155;\">");
+            for (String title : documentTitles) {
+                listHtml.append("<li style=\"margin-bottom:6px;\">").append(escapeHtml(title)).append("</li>");
+                listText.append(" - ").append(title).append("\n");
+            }
+            listHtml.append("</ul>");
+        }
+
+        String html = "<div style=\"font-family:Arial,sans-serif;max-width:620px;margin:0 auto;padding:24px;color:#0f172a;background:#f8fafc;\">"
+                + "<div style=\"background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;padding:28px;\">"
+                + "<h2 style=\"margin:0 0 12px;font-size:20px;color:#0f172a;\">Incorporation Documents Ready for E-Signature</h2>"
+                + "<p style=\"font-size:14px;line-height:1.6;color:#334155;\">Dear " + escapeHtml(safeName) + ",</p>"
+                + "<p style=\"font-size:14px;line-height:1.6;color:#334155;\"><strong>" + docCount + "</strong> statutory incorporation document(s) for <strong>" + escapeHtml(safeCompany) + "</strong> (" + escapeHtml(safeRef) + ") are ready for your review and digital signature:</p>"
+                + listHtml
+                + "<div style=\"margin:24px 0;\">"
+                + "<a href=\"" + escapeHtml(portalUrl) + "\" style=\"display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 24px;border-radius:8px;font-size:14px;\">Review &amp; Sign in Client Portal</a>"
+                + "</div>"
+                + "<p style=\"font-size:12px;color:#64748b;\">If the button does not work, open: " + escapeHtml(portalUrl) + "</p>"
+                + "</div></div>";
+
+        String text = "Dear " + safeName + ",\n\n"
+                + docCount + " statutory incorporation document(s) for " + safeCompany + " (" + safeRef + ") are ready for your review and e-signature:\n\n"
+                + listText + "\n"
+                + "Review & Sign in Client Portal: " + portalUrl + "\n";
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("applicationRef", safeRef);
+        metadata.put("companyName", safeCompany);
+        metadata.put("documentCount", docCount);
+        if (tenantId != null && !tenantId.trim().isEmpty()) {
+            metadata.put("tenantId", tenantId.trim());
+        }
+
+        return dispatchEmail(
+                recipientEmail.trim(),
+                safeName,
+                subject,
+                html,
+                text,
+                "DRAFT_DOCUMENTS_SIGNATURE",
+                safeRef,
+                metadata
+        );
+    }
+
     private String escapeHtml(String input) {
         if (input == null) return "";
         return input.replace("&", "&amp;")

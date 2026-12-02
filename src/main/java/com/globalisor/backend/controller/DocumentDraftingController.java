@@ -3,30 +3,61 @@ package com.globalisor.backend.controller;
 import com.globalisor.backend.model.DraftDocument;
 import com.globalisor.backend.model.Onboarding;
 import com.globalisor.backend.model.Requirement;
+import com.globalisor.backend.model.User;
 import com.globalisor.backend.repository.DraftDocumentRepository;
 import com.globalisor.backend.repository.OnboardingRepository;
 import com.globalisor.backend.repository.RequirementRepository;
+import com.globalisor.backend.repository.UserRepository;
+import com.globalisor.backend.service.EmailService;
 import com.globalisor.backend.service.NotificationService;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.time.LocalDate;
 import java.util.*;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 @CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api")
 public class DocumentDraftingController {
 
+    private static final String W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
     @Autowired private DraftDocumentRepository draftDocumentRepository;
     @Autowired private RequirementRepository requirementRepository;
     @Autowired private OnboardingRepository onboardingRepository;
+    @Autowired private UserRepository userRepository;
     @Autowired private NotificationService notificationService;
+    @Autowired private EmailService emailService;
 
     @GetMapping({"/admin/applications/{id}/draft-documents", "/applications/{id}/draft-documents"})
     public ResponseEntity<List<DraftDocument>> listApplicationDrafts(@PathVariable String id) {
         return ResponseEntity.ok(draftDocumentRepository.findByRequirementIdOrderByCreatedAtAsc(id));
+    }
+
+    @DeleteMapping("/admin/draft-documents/clear-all")
+    public ResponseEntity<?> clearAllDraftDocuments() {
+        long count = draftDocumentRepository.count();
+        draftDocumentRepository.deleteAll();
+        return ResponseEntity.ok(Map.of("deleted", count));
     }
 
     @PostMapping({"/admin/applications/{id}/draft-documents", "/applications/{id}/draft-documents"})
@@ -39,8 +70,10 @@ public class DocumentDraftingController {
         String createdBy = (body != null && body.get("createdBy") != null) ? String.valueOf(body.get("createdBy")) : "Admin";
         Map<String, Object> data = req.getData() != null ? req.getData() : Collections.emptyMap();
 
-        // Remove previous un-sent DRAFTs so regeneration stays clean; preserve SENT_FOR_SIGNATURE / SIGNED
-        draftDocumentRepository.deleteByRequirementIdAndStatus(req.getId(), "DRAFT");
+        List<DraftDocument> existing = draftDocumentRepository.findByRequirementIdOrderByCreatedAtAsc(req.getId());
+        if (!existing.isEmpty()) {
+            draftDocumentRepository.deleteAll(existing);
+        }
 
         Onboarding ob = req.getUserId() != null
                 ? onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(req.getUserId()).orElse(null)
@@ -57,72 +90,271 @@ public class DocumentDraftingController {
         String fyeDate = extractFye(data, ob);
         String fyeDayMonth = extractFyeDayMonth(data, ob);
 
+        String currency = str(cap, "currency", "SGD");
+        String ordShares = str(cap, "ordinaryShares", str(cap, "shares", "1000"));
+        String ordAmt = str(cap, "ordinaryAmount", str(cap, "amount", "1000"));
+
+        Map<String, Object> firstDir = !directors.isEmpty() ? directors.get(0) : Collections.emptyMap();
+        String firstDirName = str(firstDir, "fullName", str(firstDir, "name", "Director"));
+        String firstDirId = str(firstDir, "idNumber", str(firstDir, "idNum", str(firstDir, "nric", "")));
+        String firstDirAddr = str(firstDir, "residentialAddress", str(firstDir, "addr", str(firstDir, "address", regAddress)));
+        String firstDirEmail = str(firstDir, "email", "");
+        String firstDirPhone = str(firstDir, "mobile", str(firstDir, "phone", str(firstDir, "phoneRaw", "")));
+
+        boolean hasNomineeDir = Boolean.TRUE.equals(data.get("needNomineeDirector"))
+                || Boolean.TRUE.equals(data.get("appointNomineeDirector"))
+                || directors.stream().anyMatch(d -> Boolean.TRUE.equals(d.get("isNominee"))
+                || "globalisor".equalsIgnoreCase(str(d, "source", ""))
+                || "corporate_secretary".equalsIgnoreCase(str(d, "source", "")));
+
         List<DraftDocument> generated = new ArrayList<>();
 
-        // 1. Form 45 + Director Declaration per Director
+        // 1. Form 45 — Consent to Act as a Director (per director)
         for (int i = 0; i < directors.size(); i++) {
             Map<String, Object> dir = directors.get(i);
             String dName = str(dir, "fullName", str(dir, "name", "Director " + (i + 1)));
-            generated.add(buildDoc(req, appRef, companyName, "FORM_45",
-                    "Form 45 & Director Declaration — " + dName, dName, "Director", createdBy,
-                    renderForm45AndDeclarationHtml(companyName, dir, today)));
+            String dAddr = str(dir, "residentialAddress", str(dir, "addr", str(dir, "address", "")));
+            String dId = str(dir, "idNumber", str(dir, "idNum", str(dir, "nric", "")));
+            String dNat = str(dir, "nationality", str(dir, "nation", ""));
+            String dPhone = str(dir, "mobile", str(dir, "phone", str(dir, "phoneRaw", "")));
+            boolean isNom = Boolean.TRUE.equals(dir.get("isNominee")) || "globalisor".equalsIgnoreCase(str(dir, "source", ""));
+
+            Map<String, String> r = new LinkedHashMap<>();
+            r.put("*** PTE. LTD.", companyName);
+            r.put("*** Pte.. Ltd.", dName.isEmpty() ? companyName : dName);
+            r.put("*** Pte. Ltd.", dName.isEmpty() ? companyName : dName);
+            r.put("XXX PTE. LTD.", companyName);
+            r.put("2020202020", "Pending Incorporation");
+            r.put("Tangaturu Subramanian Annapoorana", dName);
+            r.put("234 #02-494, Compassvale Walk, Sengkang, Singapore 540234", dAddr);
+            r.put("S8061258C", dId);
+            r.put("INDIAN", dNat);
+            r.put("+65 81753514", dPhone);
+            r.put("Date:", "Date: " + today);
+            if (!isNom) {
+                r.put("√  I am a Nominee Director and my nominator is", "☐  I am a Nominee Director and my nominator is");
+                r.put("I am not holding this directorship in any nominee capacity", "√  I am not holding this directorship in any nominee capacity");
+            }
+
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_45",
+                    "1. Form 45 — Consent to Act as Director (" + dName + ")",
+                    dName, "Director", createdBy,
+                    "templates/1.Form 45 -Consent to Act as a Director (revised).docx",
+                    "Form_45_" + safeFile(dName) + ".docx", r, true));
         }
 
         // 2. Form 24 — Return of Allotment of Shares
-        String firstDirName = !directors.isEmpty()
-                ? str(directors.get(0), "fullName", str(directors.get(0), "name", "Director"))
-                : "Director";
-        generated.add(buildDoc(req, appRef, companyName, "FORM_24",
-                "Form 24 — Return of Allotment of Shares", firstDirName, "Director", createdBy,
-                renderForm24Html(companyName, cap, shareholders, today)));
+        Map<String, Object> firstSh = !shareholders.isEmpty() ? shareholders.get(0) : Collections.emptyMap();
+        String sh1Name = str(firstSh, "fullName", str(firstSh, "companyName", str(firstSh, "name", firstDirName)));
+        String sh1Addr = str(firstSh, "residentialAddress", str(firstSh, "registeredAddress", str(firstSh, "addr", regAddress)));
+        String sh1Id = str(firstSh, "idNumber", str(firstSh, "uen", str(firstSh, "idNum", firstDirId)));
+        String sh1Nat = str(firstSh, "nationality", str(firstSh, "countryOfIncorporation", "Singapore"));
+        Map<String, String> r24 = new LinkedHashMap<>();
+        r24.put("*** PTE. LTD.", companyName);
+        r24.put("*** Pte. Ltd.", companyName);
+        r24.put("5,000", ordShares);
+        r24.put("SGD 5,000", currency + " " + ordAmt);
+        r24.put("SGD", currency);
+        r24.put("BETTAMAX PTE. LTD.", sh1Name);
+        r24.put("10 Anson Road , #16-04, International Plaza,Singapore 079903", sh1Addr);
+        r24.put("202519745Z", sh1Id);
+        r24.put("Singapore", sh1Nat);
+        r24.put("#16-04 International Plaza, 10 Anson Road, Singapore – 079903.", regAddress);
+        r24.put("<Director Name>", firstDirName);
+        r24.put("Dated:", "Dated: " + today);
+        generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_24",
+                "2. Form 24 — Return of Allotment of Shares",
+                firstDirName, "Director", createdBy,
+                "templates/2.Form 24- share holder details (not mandatory).docx",
+                "Form_24_" + safeFile(companyName) + ".docx", r24, false));
 
         // 3. Form 44 — Notice of Situation of Registered Office
-        generated.add(buildDoc(req, appRef, companyName, "FORM_44",
-                "Form 44 — Notice of Registered Office & Office Hours", firstDirName, "Director", createdBy,
-                renderForm44Html(companyName, regAddress, firstDirName, today)));
+        Map<String, String> r44 = new LinkedHashMap<>();
+        r44.put("*** PTE. LTD.", companyName);
+        r44.put("<UEN>", "Pending Incorporation");
+        r44.put("#16-04, International Plaza, 10 Anson Road, Singapore – 079903.", regAddress);
+        r44.put("<Director Name>", firstDirName);
+        r44.put("Dated this:", "Dated this: " + today);
+        generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_44",
+                "3. Form 44 — Registered Office Address",
+                firstDirName, "Director", createdBy,
+                "templates/3.Form 44-Registered Office address (not mandatory).docx",
+                "Form_44_" + safeFile(companyName) + ".docx", r44, false));
 
-        // 4. Register of Nominee Director (+ Letter of Indemnity if nominee)
-        boolean hasNomineeDir = directors.stream().anyMatch(d ->
-                Boolean.TRUE.equals(d.get("isNominee")) || "globalisor".equalsIgnoreCase(str(d, "source", "")));
-        generated.add(buildDoc(req, appRef, companyName, "REGISTER_NOMINEE_DIRECTOR",
-                "Register of Nominee Director", firstDirName, "Director", createdBy,
-                renderRegisterOfNomineeDirectorHtml(companyName, regAddress, directors, hasNomineeDir)));
+        // 4a / 4b + 5 + ND Agreement depending on Nominee Director
         if (hasNomineeDir) {
-            generated.add(buildDoc(req, appRef, companyName, "LETTER_OF_INDEMNITY",
-                    "Letter of Indemnity — Nominee Director", firstDirName, "Director / Client", createdBy,
-                    renderLetterOfIndemnityHtml(companyName, firstDirName)));
+            Map<String, String> r4a = new LinkedHashMap<>();
+            r4a.put("<Nominee Director Name>", firstDirName);
+            r4a.put("<Address >", regAddress);
+            r4a.put("<Company Name >", companyName);
+            r4a.put("<Company Name>", companyName);
+            r4a.put("Nominee Director Name", firstDirName);
+            r4a.put("Nominator Name", sh1Name);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "NOMINEE_DIRECTOR_LETTER",
+                    "4a. Nominee Director Letter",
+                    firstDirName, "Nominee Director", createdBy,
+                    "templates/4a.Nominee Director Letter (revised).docx",
+                    "Nominee_Director_Letter_" + safeFile(companyName) + ".docx", r4a, false));
+
+            Map<String, String> r5 = new LinkedHashMap<>();
+            r5.put("*** PTE. LTD.", companyName);
+            r5.put("BANZOTA PTE. LTD.", companyName);
+            r5.put("Director name", firstDirName);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "LETTER_OF_INDEMNITY",
+                    "5. Indemnity for Nominee Director",
+                    firstDirName, "Director / Client", createdBy,
+                    "templates/5.Indemnity for Director-if we have ND.docx",
+                    "Indemnity_Nominee_Director_" + safeFile(companyName) + ".docx", r5, false));
+
+            Map<String, String> rNdAgr = new LinkedHashMap<>();
+            rNdAgr.put("STAR ENERGY GLOBAL PTE. LTD.", companyName);
+            rNdAgr.put("Dear Piyush", "Dear " + firstDirName);
+            rNdAgr.put("Date", "Date: " + today);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "NOMINEE_DIRECTOR_AGREEMENT",
+                    "Nominee Director Agreement",
+                    firstDirName, "Director / Client", createdBy,
+                    "templates/Star Energy Global - Nominee Director Agreement - changes highlighted.docx",
+                    "Nominee_Director_Agreement_" + safeFile(companyName) + ".docx", rNdAgr, false));
+        } else {
+            Map<String, String> r4b = new LinkedHashMap<>();
+            r4b.put("<Company Name>", companyName);
+            r4b.put("<Company address>", regAddress);
+            r4b.put("<Director Name >", firstDirName);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "REGISTER_NOMINEE_DIRECTOR",
+                    "4b. Register of Nominee Director (No ND)",
+                    firstDirName, "Director", createdBy,
+                    "templates/4b.Register of Nominee Director-No Nominee Director.docx",
+                    "Register_Nominee_Director_" + safeFile(companyName) + ".docx", r4b, false));
         }
 
-        // 5. Certificate of Appointment of Corporate Representative (per Corporate Shareholder)
+        // 6. Certificate of Corporate Representative (per Corporate Shareholder)
         for (Map<String, Object> sh : shareholders) {
             if ("corporate".equalsIgnoreCase(str(sh, "type", ""))) {
                 String corpName = str(sh, "companyName", str(sh, "name", "Corporate Shareholder"));
-                generated.add(buildDoc(req, appRef, companyName, "CORP_REP_CERT",
-                        "Certificate of Corporate Representative — " + corpName, corpName, "Corporate Shareholder", createdBy,
-                        renderCorpRepCertHtml(companyName, sh, today)));
+                String corpUen = str(sh, "uen", str(sh, "idNum", str(sh, "regNum", "")));
+                String repName = str(sh, "repName", str(sh, "representativeName", firstDirName));
+                Map<String, String> r6 = new LinkedHashMap<>();
+                r6.put("BETTAMAX PTE. LTD.", corpName);
+                r6.put("202519745Z", corpUen);
+                r6.put("NAME OF HOLDING COMPANY", corpName);
+                r6.put("NAME OF REPRESENTATIVE", repName);
+                r6.put("NAME OF SINGAPORE COMPANY", companyName);
+                r6.put("Dated this:", "Dated this: " + today);
+                generated.add(createFromDocxTemplate(req, appRef, companyName, "CORP_REP_CERT",
+                        "6. Certificate of Corporate Representative (" + corpName + ")",
+                        corpName, "Corporate Shareholder", createdBy,
+                        "templates/6.Certificate of Corporate Representative-corparate share holder revised).docx",
+                        "Corp_Rep_Cert_" + safeFile(corpName) + ".docx", r6, false));
             }
         }
 
-        // 6. Consent to Act as Data Protection Officer (DPO)
-        Map<String, Object> dpoPerson = !directors.isEmpty() ? directors.get(0) : Collections.emptyMap();
-        String dpoName = str(dpoPerson, "fullName", str(dpoPerson, "name", firstDirName));
-        generated.add(buildDoc(req, appRef, companyName, "DPO_CONSENT",
-                "Consent to Act as Data Protection Officer (DPO)", dpoName, "DPO / Director", createdBy,
-                renderDpoConsentHtml(companyName, dpoPerson, today)));
+        // 7. Consent to Act as DPO
+        Map<String, String> r7 = new LinkedHashMap<>();
+        r7.put("NAME OF DPO", firstDirName);
+        r7.put("<Number>", firstDirId);
+        r7.put("<Address>", firstDirAddr);
+        r7.put("SG COMPANY NAME Pte. Ltd.", companyName);
+        r7.put("<UEN>", "Pending Incorporation");
+        r7.put("<Effective Date>", "Date of Incorporation");
+        r7.put("<Email Address>", firstDirEmail);
+        r7.put("<Contact Number>", firstDirPhone);
+        r7.put("<Director name >", firstDirName);
+        r7.put("Date :<add the date >", "Date : " + today);
+        generated.add(createFromDocxTemplate(req, appRef, companyName, "DPO_CONSENT",
+                "7. Consent to Act as DPO",
+                firstDirName, "DPO / Director", createdBy,
+                "templates/7.Consent to Act as DPO (not required).docx",
+                "Consent_DPO_" + safeFile(companyName) + ".docx", r7, false));
 
-        // 7. First Directors' Resolution in Writing
-        generated.add(buildDoc(req, appRef, companyName, "DIRECTORS_RESOLUTION",
-                "Directors' Resolution in Writing (Incorporation)", firstDirName, "Board of Directors", createdBy,
-                renderDirectorsResolutionHtml(companyName, regAddress, directors, shareholders, cap, fyeDayMonth, fyeDate, dpoName, today)));
+        // 8. First Board Meeting Resolution
+        Map<String, String> r8 = new LinkedHashMap<>();
+        r8.put("<Director Name >", firstDirName);
+        r8.put("<Director Name>", firstDirName);
+        r8.put("Secretary Name", "Piyush Kumar Chaplot");
+        r8.put("BETTAMAX PTE. LTD.", sh1Name);
+        r8.put("5,000", ordShares);
+        r8.put("#16-04 International Plaza, 10 Anson Road, Singapore – 079903.", regAddress);
+        r8.put("<DD Month>", fyeDayMonth);
+        r8.put("<date>", fyeDate);
+        r8.put("<Name>", firstDirName);
+        r8.put("United States Dollars (USD)", currency);
+        r8.put("Date:", "Date: " + today);
+        generated.add(createFromDocxTemplate(req, appRef, companyName, "DIRECTORS_RESOLUTION",
+                "8. First Board Meeting Resolution",
+                firstDirName, "Board of Directors", createdBy,
+                "templates/8.First Board Meeting Resolution.docx",
+                "First_Board_Resolution_" + safeFile(companyName) + ".docx", r8, false));
 
-        // 8. RONS Notice per Shareholder
+        // 9 / 9b. RONS (per Shareholder) & 10 / 10b. RORC (per >=25% Shareholder)
         for (int i = 0; i < shareholders.size(); i++) {
             Map<String, Object> sh = shareholders.get(i);
-            String shName = str(sh, "fullName", str(sh, "companyName", str(sh, "name", "Shareholder " + (i + 1))));
-            generated.add(buildDoc(req, appRef, companyName, "RONS_NOTICE",
-                    "RONS Declaration — " + shName, shName, "Shareholder", createdBy,
-                    renderRonsNoticeHtml(companyName, regAddress, sh, today)));
+            boolean isCorp = "corporate".equalsIgnoreCase(str(sh, "type", ""));
+            String sName = str(sh, "fullName", str(sh, "companyName", str(sh, "name", "Shareholder " + (i + 1))));
+            String sAddr = str(sh, "residentialAddress", str(sh, "registeredAddress", str(sh, "addr", regAddress)));
+            String sId = str(sh, "idNumber", str(sh, "uen", str(sh, "idNum", "")));
+            String sNat = str(sh, "nationality", str(sh, "countryOfIncorporation", "Singapore"));
+            String sDob = str(sh, "dateOfBirth", str(sh, "dob", ""));
+
+            if (isCorp) {
+                Map<String, String> r9 = new LinkedHashMap<>();
+                r9.put("*** PTE. LTD.", companyName);
+                r9.put("#16-04, International Plaza,", regAddress);
+                r9.put("<Corporate Share holder Name >", sName);
+                r9.put("Date:", "Date: " + today);
+                generated.add(createFromDocxTemplate(req, appRef, companyName, "RONS_CORPORATE",
+                        "9. RONS Declaration — " + sName,
+                        sName, "Corporate Shareholder", createdBy,
+                        "templates/9.RONS-Corporate.docx",
+                        "RONS_Corporate_" + safeFile(sName) + ".docx", r9, false));
+
+                Map<String, String> r10 = new LinkedHashMap<>();
+                r10.put("<Corporare Share holder -company Name>", sName);
+                r10.put("*** PTE. LTD.", companyName);
+                r10.put("Date of notice:", "Date of notice: " + today);
+                generated.add(createFromDocxTemplate(req, appRef, companyName, "RORC_CORPORATE",
+                        "10. RORC Notice — " + sName,
+                        sName, "Corporate Controller", createdBy,
+                        "templates/10.RORC-Corporate.docx",
+                        "RORC_Corporate_" + safeFile(sName) + ".docx", r10, false));
+            } else {
+                Map<String, String> r9b = new LinkedHashMap<>();
+                r9b.put("*** PTE. LTD.", companyName);
+                r9b.put("<address>", sAddr);
+                r9b.put("<Individual Name >", sName);
+                r9b.put("Date:", "Date: " + today);
+                generated.add(createFromDocxTemplate(req, appRef, companyName, "RONS_INDIVIDUAL",
+                        "9b. RONS Declaration — " + sName,
+                        sName, "Individual Shareholder", createdBy,
+                        "templates/9b.RONS - Individual.docx",
+                        "RONS_Individual_" + safeFile(sName) + ".docx", r9b, false));
+
+                Map<String, String> r10b = new LinkedHashMap<>();
+                r10b.put("<Share holder Name >", sName);
+                r10b.put("*** PTE. LTD.", companyName);
+                r10b.put("***  PTE. LTD.", companyName);
+                r10b.put("JAIN SUMIT", sName);
+                r10b.put("193 MEYER ROAD #10-08 SINGAPORE 437981.", sAddr);
+                r10b.put("Indian", sNat);
+                r10b.put("M4223968W", sId);
+                r10b.put("02/02/1974", sDob);
+                r10b.put("Date of notice:", "Date of notice: " + today);
+                generated.add(createFromDocxTemplate(req, appRef, companyName, "RORC_INDIVIDUAL",
+                        "10b. RORC Notice — " + sName,
+                        sName, "Individual Controller", createdBy,
+                        "templates/10b.RORC -Individual.docx",
+                        "RORC_Individual_" + safeFile(sName) + ".docx", r10b, false));
+            }
         }
+
+        // 12. Form 45B — Consent to Act as Secretary (internal records)
+        Map<String, String> r12 = new LinkedHashMap<>();
+        r12.put("Name of company:", "Name of company: " + companyName);
+        r12.put("with effect from.", "with effect from " + today + ".");
+        generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_45B",
+                "12. Form 45B — Consent to Act as Secretary",
+                "Piyush Kumar Chaplot", "Company Secretary", createdBy,
+                "templates/12-Form 45B_Piyush-internal records.docx",
+                "Form_45B_" + safeFile(companyName) + ".docx", r12, false));
 
         List<DraftDocument> saved = draftDocumentRepository.saveAll(generated);
         return ResponseEntity.ok(saved);
@@ -135,6 +367,7 @@ public class DocumentDraftingController {
         DraftDocument doc = opt.get();
         if (body.get("title") != null) doc.setTitle(String.valueOf(body.get("title")));
         if (body.get("htmlContent") != null) doc.setHtmlContent(String.valueOf(body.get("htmlContent")));
+        doc.setEdited(true);
         doc.setUpdatedAt(System.currentTimeMillis());
         return ResponseEntity.ok(draftDocumentRepository.save(doc));
     }
@@ -151,24 +384,80 @@ public class DocumentDraftingController {
             return ResponseEntity.badRequest().body(Map.of("error", "No draft documents found. Please generate drafts first."));
         }
 
-        long now = System.currentTimeMillis();
-        int sentCount = 0;
-        for (DraftDocument doc : docs) {
-            if ("DRAFT".equals(doc.getStatus())) {
-                doc.setStatus("SENT_FOR_SIGNATURE");
-                doc.setSentAt(now);
-                doc.setUpdatedAt(now);
-                draftDocumentRepository.save(doc);
-                sentCount++;
+        Set<String> selectedIds = null;
+        if (body != null && body.containsKey("documentIds")) {
+            Object rawIds = body.get("documentIds");
+            selectedIds = new HashSet<>();
+            if (rawIds instanceof Collection<?> col) {
+                for (Object item : col) {
+                    if (item != null) selectedIds.add(String.valueOf(item));
+                }
+            }
+            if (selectedIds.isEmpty()) {
+                return ResponseEntity.badRequest().body(Map.of("error", "Please select at least one document to send."));
             }
         }
 
+        long now = System.currentTimeMillis();
+        List<DraftDocument> sentDocs = new ArrayList<>();
+        for (DraftDocument doc : docs) {
+            if (!"DRAFT".equals(doc.getStatus())) continue;
+            if (selectedIds != null && !selectedIds.contains(doc.getId())) continue;
+            doc.setStatus("SENT_FOR_SIGNATURE");
+            doc.setSentAt(now);
+            doc.setUpdatedAt(now);
+            draftDocumentRepository.save(doc);
+            sentDocs.add(doc);
+        }
+
+        if (sentDocs.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "No eligible draft documents matched your selection."));
+        }
+
+        Map<String, Object> emailResult = notifyAndEmailClientForDrafts(req, sentDocs, false);
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("success", true);
+        response.put("sentCount", sentDocs.size());
+        response.put("emailDispatched", emailResult.get("emailDispatched"));
+        response.put("recipientEmail", emailResult.get("recipientEmail"));
+        response.put("documents", draftDocumentRepository.findByRequirementIdOrderByCreatedAtAsc(id));
+        return ResponseEntity.ok(response);
+    }
+
+    @PostMapping({"/admin/applications/{id}/draft-documents/retrigger-email", "/applications/{id}/draft-documents/retrigger-email"})
+    public ResponseEntity<?> retriggerDraftEmail(@PathVariable String id) {
+        Optional<Requirement> reqOpt = requirementRepository.findById(id);
+        if (reqOpt.isEmpty()) return ResponseEntity.notFound().build();
+        Requirement req = reqOpt.get();
+
+        List<DraftDocument> docs = draftDocumentRepository.findByRequirementIdOrderByCreatedAtAsc(id);
+        List<DraftDocument> awaitingDocs = new ArrayList<>();
+        for (DraftDocument d : docs) {
+            if ("SENT_FOR_SIGNATURE".equals(d.getStatus())) {
+                awaitingDocs.add(d);
+            }
+        }
+        if (awaitingDocs.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "No documents are currently awaiting client signature. Send at least one document first."));
+        }
+
+        Map<String, Object> emailResult = notifyAndEmailClientForDrafts(req, awaitingDocs, true);
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("success", true);
+        response.put("documentCount", awaitingDocs.size());
+        response.put("emailDispatched", emailResult.get("emailDispatched"));
+        response.put("recipientEmail", emailResult.get("recipientEmail"));
+        return ResponseEntity.ok(response);
+    }
+
+    private Map<String, Object> notifyAndEmailClientForDrafts(Requirement req, List<DraftDocument> targetDocs, boolean isReminder) {
+        int count = targetDocs.size();
         if (req.getUserId() != null) {
             try {
                 notificationService.sendNotification(
                         req.getUserId(),
-                        "Incorporation Documents Ready for Signature",
-                        sentCount + " statutory incorporation document(s) are ready for your review and e-signature in the Client Portal.",
+                        isReminder ? "Reminder: Incorporation Documents Ready for Signature" : "Incorporation Documents Ready for Signature",
+                        count + " statutory incorporation document(s) are awaiting your review and e-signature in the Client Portal.",
                         "documents",
                         req.getId(),
                         "Action Required"
@@ -176,7 +465,54 @@ public class DocumentDraftingController {
             } catch (Exception ignored) {}
         }
 
-        return ResponseEntity.ok(Map.of("success", true, "sentCount", sentCount, "documents", draftDocumentRepository.findByRequirementIdOrderByCreatedAtAsc(id)));
+        String recipientEmail = "";
+        String clientName = "";
+        Map<String, Object> data = req.getData();
+        if (data != null) {
+            Object contactObj = data.get("contact") instanceof Map ? data.get("contact") : data.get("applicant");
+            if (contactObj instanceof Map<?, ?> cm) {
+                Object em = cm.get("email");
+                Object fn = cm.get("firstName");
+                Object ln = cm.get("lastName");
+                Object nm = cm.get("name");
+                if (em != null) recipientEmail = String.valueOf(em).trim();
+                clientName = ((fn != null ? String.valueOf(fn) : "") + " " + (ln != null ? String.valueOf(ln) : "")).trim();
+                if (clientName.isEmpty() && nm != null) clientName = String.valueOf(nm).trim();
+            }
+            if (recipientEmail.isEmpty() && data.get("email") != null) {
+                recipientEmail = String.valueOf(data.get("email")).trim();
+            }
+        }
+        if ((recipientEmail.isEmpty() || clientName.isEmpty()) && req.getUserId() != null) {
+            Optional<User> uOpt = userRepository.findById(req.getUserId());
+            if (uOpt.isPresent()) {
+                User u = uOpt.get();
+                if (recipientEmail.isEmpty() && u.getEmail() != null) recipientEmail = u.getEmail();
+                if (clientName.isEmpty()) {
+                    clientName = ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim();
+                }
+            }
+        }
+
+        String companyName = targetDocs.get(0).getCompanyName();
+        String appRef = req.getApplicationReferenceNo() != null ? req.getApplicationReferenceNo() : targetDocs.get(0).getApplicationRef();
+        List<String> titles = new ArrayList<>();
+        for (DraftDocument d : targetDocs) titles.add(d.getTitle());
+
+        boolean emailDispatched = false;
+        if (!recipientEmail.isEmpty()) {
+            try {
+                emailDispatched = emailService.sendDraftDocumentsSignatureEmail(
+                        recipientEmail,
+                        clientName,
+                        companyName,
+                        appRef,
+                        titles,
+                        req.getTenantId()
+                );
+            } catch (Exception ignored) {}
+        }
+        return Map.of("emailDispatched", emailDispatched, "recipientEmail", recipientEmail);
     }
 
     @GetMapping("/clients/{clientId}/draft-documents")
@@ -227,8 +563,26 @@ public class DocumentDraftingController {
         return ResponseEntity.ok(saved);
     }
 
-    private DraftDocument buildDoc(Requirement req, String appRef, String companyName, String templateKey,
-                                   String title, String signerName, String signerRole, String createdBy, String html) {
+    @GetMapping("/draft-documents/{docId}/download")
+    public ResponseEntity<byte[]> downloadDraftDocx(@PathVariable String docId) {
+        Optional<DraftDocument> opt = draftDocumentRepository.findById(docId);
+        if (opt.isEmpty() || opt.get().getDocxBase64() == null || opt.get().getDocxBase64().isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        DraftDocument doc = opt.get();
+        byte[] bytes = Base64.getDecoder().decode(doc.getDocxBase64());
+        String fname = doc.getFileName() != null ? doc.getFileName() : "document.docx";
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fname + "\"")
+                .contentType(MediaType.parseMediaType("application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+                .body(bytes);
+    }
+
+    private DraftDocument createFromDocxTemplate(
+            Requirement req, String appRef, String companyName, String templateKey,
+            String title, String signerName, String signerRole, String createdBy,
+            String resourcePath, String outputFileName, Map<String, String> replacements, boolean isForm45Header
+    ) {
         DraftDocument d = new DraftDocument();
         d.setRequirementId(req.getId());
         d.setClientId(req.getUserId());
@@ -239,10 +593,172 @@ public class DocumentDraftingController {
         d.setTitle(title);
         d.setSignerName(signerName);
         d.setSignerRole(signerRole);
-        d.setHtmlContent(html);
+        d.setFileName(outputFileName);
         d.setStatus("DRAFT");
         d.setCreatedBy(createdBy);
+
+        try {
+            ClassPathResource res = new ClassPathResource(resourcePath);
+            if (res.exists()) {
+                ByteArrayOutputStream outBaos = new ByteArrayOutputStream();
+                byte[] filledDocXml = null;
+                try (InputStream is = res.getInputStream();
+                     ZipInputStream zis = new ZipInputStream(is);
+                     ZipOutputStream zos = new ZipOutputStream(outBaos)) {
+                    ZipEntry entry;
+                    while ((entry = zis.getNextEntry()) != null) {
+                        byte[] entryBytes = zis.readAllBytes();
+                        if ("word/document.xml".equals(entry.getName())) {
+                            entryBytes = replacePlaceholdersInDocumentXml(entryBytes, replacements);
+                            filledDocXml = entryBytes;
+                        }
+                        zos.putNextEntry(new ZipEntry(entry.getName()));
+                        zos.write(entryBytes);
+                        zos.closeEntry();
+                        zis.closeEntry();
+                    }
+                }
+                d.setDocxBase64(Base64.getEncoder().encodeToString(outBaos.toByteArray()));
+                if (filledDocXml != null) {
+                    d.setHtmlContent(renderDocumentXmlToHtml(filledDocXml, isForm45Header));
+                }
+            }
+        } catch (Exception e) {
+            System.err.println("[DOCX Template] Error processing " + resourcePath + ": " + e.getMessage());
+        }
         return d;
+    }
+
+    private byte[] replacePlaceholdersInDocumentXml(byte[] xmlBytes, Map<String, String> replacements) throws Exception {
+        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+        dbf.setNamespaceAware(true);
+        Document doc = dbf.newDocumentBuilder().parse(new ByteArrayInputStream(xmlBytes));
+
+        NodeList paragraphs = doc.getElementsByTagNameNS(W_NS, "p");
+        for (int i = 0; i < paragraphs.getLength(); i++) {
+            Element p = (Element) paragraphs.item(i);
+            NodeList tNodes = p.getElementsByTagNameNS(W_NS, "t");
+            if (tNodes.getLength() == 0) continue;
+
+            StringBuilder full = new StringBuilder();
+            for (int j = 0; j < tNodes.getLength(); j++) {
+                full.append(tNodes.item(j).getTextContent());
+            }
+            String original = full.toString();
+            String updated = original;
+            for (Map.Entry<String, String> e : replacements.entrySet()) {
+                if (updated.contains(e.getKey())) {
+                    updated = updated.replace(e.getKey(), e.getValue() != null ? e.getValue() : "");
+                }
+            }
+            if (!updated.equals(original)) {
+                Element firstT = (Element) tNodes.item(0);
+                firstT.setAttribute("xml:space", "preserve");
+                firstT.setTextContent(updated);
+                for (int j = 1; j < tNodes.getLength(); j++) {
+                    tNodes.item(j).setTextContent("");
+                }
+            }
+        }
+
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        TransformerFactory.newInstance().newTransformer().transform(new DOMSource(doc), new StreamResult(baos));
+        return baos.toByteArray();
+    }
+
+    private String renderDocumentXmlToHtml(byte[] xmlBytes, boolean isForm45Header) {
+        try {
+            DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
+            dbf.setNamespaceAware(true);
+            Document doc = dbf.newDocumentBuilder().parse(new ByteArrayInputStream(xmlBytes));
+
+            NodeList bodyList = doc.getElementsByTagNameNS(W_NS, "body");
+            if (bodyList.getLength() == 0) return "";
+            Element body = (Element) bodyList.item(0);
+
+            StringBuilder html = new StringBuilder();
+            html.append("<div style=\"font-family:'Times New Roman',Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">");
+
+            if (isForm45Header) {
+                html.append("<div style=\"display:flex;justify-content:center;align-items:stretch;gap:24px;margin-bottom:18px;\">")
+                        .append("<div style=\"border:1px solid #0f172a;padding:12px 26px;text-align:center;flex:1;max-width:440px;\">")
+                        .append("<div style=\"font-weight:bold;\">THE COMPANIES ACT<br/>(CHAPTER 50)<br/>SECTION 173C(<em>a</em>)</div>")
+                        .append("<div style=\"font-weight:bold;margin-top:10px;\">CONSENT TO ACT AS DIRECTOR<br/>AND STATEMENT OF NON<br/>DISQUALIFICATION TO ACT AS<br/>DIRECTOR</div>")
+                        .append("</div>")
+                        .append("<div style=\"border:1px solid #0f172a;padding:16px 24px;text-align:center;display:flex;flex-direction:column;justify-content:center;min-width:105px;\">")
+                        .append("<div style=\"font-size:13px;\">FORM</div><div style=\"font-size:24px;font-weight:bold;margin-top:4px;\">45</div>")
+                        .append("</div></div>");
+            }
+
+            NodeList children = body.getChildNodes();
+            for (int i = 0; i < children.getLength(); i++) {
+                Node node = children.item(i);
+                if (node.getNodeType() != Node.ELEMENT_NODE) continue;
+                Element el = (Element) node;
+                String local = el.getLocalName();
+                if ("p".equals(local)) {
+                    String pHtml = renderParagraphHtml(el);
+                    if (isForm45Header && i < 3 && pHtml.contains("CONSENT TO ACT AS DIRECTOR")) continue;
+                    if (!pHtml.isEmpty()) html.append(pHtml);
+                } else if ("tbl".equals(local)) {
+                    html.append(renderTableHtml(el));
+                }
+            }
+
+            html.append("</div>");
+            return html.toString();
+        } catch (Exception e) {
+            return "<p>Preview unavailable.</p>";
+        }
+    }
+
+    private String renderParagraphHtml(Element p) {
+        NodeList tNodes = p.getElementsByTagNameNS(W_NS, "t");
+        StringBuilder text = new StringBuilder();
+        for (int j = 0; j < tNodes.getLength(); j++) {
+            text.append(tNodes.item(j).getTextContent());
+        }
+        String raw = text.toString().trim();
+        if (raw.isEmpty()) return "";
+
+        String align = "left";
+        NodeList jcNodes = p.getElementsByTagNameNS(W_NS, "jc");
+        if (jcNodes.getLength() > 0) {
+            String val = ((Element) jcNodes.item(0)).getAttributeNS(W_NS, "val");
+            if ("center".equals(val) || "right".equals(val)) align = val;
+        }
+        boolean isBold = p.getElementsByTagNameNS(W_NS, "b").getLength() > 0;
+        String style = "margin:6px 0;text-align:" + align + ";" + (isBold ? "font-weight:bold;" : "");
+        return "<p style=\"" + style + "\">" + esc(raw) + "</p>";
+    }
+
+    private String renderTableHtml(Element tbl) {
+        StringBuilder sb = new StringBuilder("<table style=\"width:100%;border-collapse:collapse;margin:12px 0;font-size:12.5px;\">");
+        NodeList rows = tbl.getElementsByTagNameNS(W_NS, "tr");
+        for (int r = 0; r < rows.getLength(); r++) {
+            Element tr = (Element) rows.item(r);
+            sb.append("<tr>");
+            NodeList cells = tr.getElementsByTagNameNS(W_NS, "tc");
+            for (int c = 0; c < cells.getLength(); c++) {
+                Element tc = (Element) cells.item(c);
+                NodeList ps = tc.getElementsByTagNameNS(W_NS, "p");
+                StringBuilder cellHtml = new StringBuilder();
+                for (int pi = 0; pi < ps.getLength(); pi++) {
+                    String ph = renderParagraphHtml((Element) ps.item(pi));
+                    if (!ph.isEmpty()) cellHtml.append(ph);
+                }
+                sb.append("<td style=\"border:1px solid #cbd5e1;padding:6px 8px;vertical-align:top;\">")
+                  .append(cellHtml.length() > 0 ? cellHtml : "&nbsp;")
+                  .append("</td>");
+            }
+            sb.append("</tr>");
+        }
+        sb.append("</table>");
+        return sb.toString();
+    }
+
+    private String safeFile(String s) {
+        return (s == null ? "doc" : s).replaceAll("[^a-zA-Z0-9_-]+", "_");
     }
 
     private String extractCompanyName(Map<String, Object> data) {
@@ -315,185 +831,5 @@ public class DocumentDraftingController {
     private String esc(String s) {
         if (s == null) return "";
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;");
-    }
-
-    private String renderForm45AndDeclarationHtml(String companyName, Map<String, Object> dir, String today) {
-        String name = esc(str(dir, "fullName", str(dir, "name", "")));
-        String addr = esc(str(dir, "residentialAddress", str(dir, "addr", "")));
-        String idNum = esc(str(dir, "idNumber", str(dir, "idNum", "")));
-        String nationality = esc(str(dir, "nationality", str(dir, "nation", "")));
-        String contact = esc(str(dir, "mobile", str(dir, "phone", "")));
-        boolean isNom = Boolean.TRUE.equals(dir.get("isNominee")) || "globalisor".equalsIgnoreCase(str(dir, "source", ""));
-
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<div style=\"display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0f172a;padding-bottom:10px;margin-bottom:14px;\">"
-                + "<div><strong>THE COMPANIES ACT 1967 — SECTION 173C(a)</strong><br/>CONSENT TO ACT AS DIRECTOR AND STATEMENT OF NON DISQUALIFICATION TO ACT AS DIRECTOR</div>"
-                + "<div style=\"border:1.5px solid #0f172a;padding:6px 14px;text-align:center;\"><div style=\"font-size:10px;\">FORM</div><div style=\"font-size:20px;font-weight:bold;\">45</div></div>"
-                + "</div>"
-                + "<p><strong>Name of Company:</strong> " + esc(companyName) + " &nbsp;&nbsp;&nbsp; <strong>Company No:</strong> Pending Incorporation</p>"
-                + "<p>I, the undermentioned person, hereby consent to act as a director of the abovenamed company with effect from the date of incorporation and declare that I am not disqualified from acting as a director under sections 148, 149, 149A, 154, 155, 155A, 155B, 157, or 339 of the Companies Act 1967, and undertake to abide by my statutory and common law duties and use this company only for legitimate business purposes.</p>"
-                + "<table style=\"width:100%;border-collapse:collapse;margin:14px 0;\">"
-                + "<tr><td style=\"padding:6px;border:1px solid #cbd5e1;width:32%;\"><strong>Name</strong></td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + name + "</td></tr>"
-                + "<tr><td style=\"padding:6px;border:1px solid #cbd5e1;\"><strong>Residential Address</strong></td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + addr + "</td></tr>"
-                + "<tr><td style=\"padding:6px;border:1px solid #cbd5e1;\"><strong>NRIC / Passport / FIN</strong></td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + idNum + " &nbsp;&nbsp; <strong>Nationality:</strong> " + nationality + "</td></tr>"
-                + "<tr><td style=\"padding:6px;border:1px solid #cbd5e1;\"><strong>Contact Number</strong></td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + contact + " &nbsp;&nbsp; <strong>Date:</strong> " + today + "</td></tr>"
-                + "</table>"
-                + "<hr style=\"margin:18px 0;border:none;border-top:1px dashed #94a3b8;\"/>"
-                + "<h4 style=\"margin:0 0 8px;\">Director Declaration Form — " + esc(companyName) + "</h4>"
-                + "<p>I, <strong>" + name + "</strong>, proposed to be appointed as a Director of the Company, solemnly and sincerely declare that: (1) I am not a Politically Exposed Person; (2) I am not a relative or associate of any Politically Exposed Person; (3) I have not been convicted of any financial crime in any jurisdiction; (4) I am not under trial for any financial crime.</p>"
-                + "<p>" + (isNom ? "☑ I am a Nominee Director" : "☑ I am not holding this directorship in any nominee capacity") + "</p>"
-                + "<p style=\"margin-top:18px;\">Signature: X ___________________________ &nbsp;&nbsp;&nbsp; Date: " + today + "</p>"
-                + "</div>";
-    }
-
-    private String renderForm24Html(String companyName, Map<String, Object> cap, List<Map<String, Object>> shareholders, String today) {
-        String currency = esc(str(cap, "currency", "SGD"));
-        String ordShares = esc(str(cap, "ordinaryShares", str(cap, "shares", "1000")));
-        String ordAmt = esc(str(cap, "ordinaryAmount", str(cap, "amount", "1000")));
-
-        StringBuilder shRows = new StringBuilder();
-        for (int i = 0; i < shareholders.size(); i++) {
-            Map<String, Object> s = shareholders.get(i);
-            String sName = esc(str(s, "fullName", str(s, "companyName", str(s, "name", "Shareholder " + (i + 1)))));
-            String sAddr = esc(str(s, "residentialAddress", str(s, "registeredAddress", str(s, "addr", "—"))));
-            String sId = esc(str(s, "idNumber", str(s, "uen", str(s, "idNum", "—"))));
-            String sNat = esc(str(s, "nationality", str(s, "countryOfIncorporation", "Singapore")));
-            String sShares = esc(str(s, "shares", str(s, "numberOfShares", ordShares)));
-            shRows.append("<tr>")
-                    .append("<td style=\"padding:6px;border:1px solid #cbd5e1;\">").append(i + 1).append(". ").append(sName).append("<br/>").append(sAddr).append("<br/>ID/UEN: ").append(sId).append(" (").append(sNat).append(")</td>")
-                    .append("<td style=\"padding:6px;border:1px solid #cbd5e1;\">").append(sShares).append(" Ordinary shares<br/>Date: On the date of Incorporation</td>")
-                    .append("</tr>");
-        }
-
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<div style=\"text-align:center;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;\">"
-                + "<strong>FORM 24 — THE COMPANIES ACT 1967, SECTION 63(1)</strong><br/>RETURN OF ALLOTMENT OF SHARES"
-                + "</div>"
-                + "<p><strong>Name of Company:</strong> " + esc(companyName) + " &nbsp;&nbsp; <strong>Company No:</strong> Pending</p>"
-                + "<p><strong>1. Payable in cash</strong></p>"
-                + "<table style=\"width:100%;border-collapse:collapse;margin-bottom:14px;\">"
-                + "<tr style=\"background:#f8fafc;\"><th style=\"padding:6px;border:1px solid #cbd5e1;\">Class</th><th style=\"padding:6px;border:1px solid #cbd5e1;\">Number of Shares</th><th style=\"padding:6px;border:1px solid #cbd5e1;\">Currency</th><th style=\"padding:6px;border:1px solid #cbd5e1;\">Issued &amp; Due</th></tr>"
-                + "<tr><td style=\"padding:6px;border:1px solid #cbd5e1;\">Ordinary</td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + ordShares + "</td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + currency + "</td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + currency + " " + ordAmt + "</td></tr>"
-                + "</table>"
-                + "<p><strong>3. List of Allottees</strong></p>"
-                + "<table style=\"width:100%;border-collapse:collapse;margin-bottom:14px;\">"
-                + "<tr style=\"background:#f8fafc;\"><th style=\"padding:6px;border:1px solid #cbd5e1;\">(a)-(d) Name, Address, ID/UEN, Nationality</th><th style=\"padding:6px;border:1px solid #cbd5e1;\">(e)-(f) Shares Allotted &amp; Date</th></tr>"
-                + shRows
-                + "</table>"
-                + "<p><strong>Dated:</strong> " + today + " &nbsp;&nbsp;&nbsp; Signature: x_________________________ (Director)</p>"
-                + "</div>";
-    }
-
-    private String renderForm44Html(String companyName, String regAddress, String dirName, String today) {
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<div style=\"text-align:center;border-bottom:2px solid #0f172a;padding-bottom:8px;margin-bottom:12px;\">"
-                + "<strong>FORM 44 — THE COMPANIES ACT 1967, SECTION 143(1)</strong><br/>NOTICE OF SITUATION OF REGISTERED OFFICE AND OF OFFICE HOURS AT TIME OF REGISTRATION"
-                + "</div>"
-                + "<p><strong>Name of Company:</strong> " + esc(companyName) + " &nbsp;&nbsp; <strong>Company No:</strong> Pending UEN</p>"
-                + "<p>To: The Registrar of Companies &amp; Businesses, Singapore</p>"
-                + "<p>The above-named Company hereby gives notice that at the time of incorporation:</p>"
-                + "<p>(a) its registered office will be situated at: <strong>" + esc(regAddress) + "</strong></p>"
-                + "<p>(b) the days and hours during which the office will be open and accessible to the public will be: <strong>10:00 AM to 5:00 PM</strong></p>"
-                + "<p style=\"margin-top:20px;\">Dated this: " + today + "</p>"
-                + "<p>Signature: x_________________________ (" + esc(dirName) + ", Director)</p>"
-                + "</div>";
-    }
-
-    private String renderRegisterOfNomineeDirectorHtml(String companyName, String regAddress, List<Map<String, Object>> directors, boolean hasNomineeDir) {
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<h3 style=\"text-align:center;border-bottom:2px solid #0f172a;padding-bottom:8px;\">REGISTER OF NOMINEE DIRECTOR</h3>"
-                + "<table style=\"width:100%;border-collapse:collapse;margin:12px 0;\">"
-                + "<tr><td style=\"padding:6px;border:1px solid #cbd5e1;width:35%;\"><strong>Name of the Company</strong></td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + esc(companyName) + "</td></tr>"
-                + "<tr><td style=\"padding:6px;border:1px solid #cbd5e1;\"><strong>Registered Office Address</strong></td><td style=\"padding:6px;border:1px solid #cbd5e1;\">" + esc(regAddress) + "</td></tr>"
-                + "</table>"
-                + (hasNomineeDir
-                ? "<p>A Nominee Director arrangement is in effect as of the date of incorporation and particulars of the nominator are recorded in this register.</p>"
-                : "<p>The Company confirms that no director of the Company is acting as a nominee director, and the Company has not received any information or notice of any nominee director arrangement as at the date of this declaration.</p>")
-                + "<p style=\"margin-top:24px;\">_________________________<br/>Director</p>"
-                + "</div>";
-    }
-
-    private String renderLetterOfIndemnityHtml(String companyName, String dirName) {
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<div style=\"text-align:center;\"><strong>" + esc(companyName) + "</strong><br/>(Incorporated in the Republic of Singapore)<br/><u>LETTER OF INDEMNITY</u></div>"
-                + "<p><strong>GLOBALISOR PTE. LTD.</strong> (UEN: 201615179G)</p>"
-                + "<p><strong>INDEMNITY AS NOMINEE DIRECTOR OF " + esc(companyName) + " (THE \"COMPANY\")</strong></p>"
-                + "<p>We have requested that you or any of your assignees act as nominee resident director (Nominee Director) of the Company and in consideration of your agreeing at our request to act as a Nominee Director of the Company, we hereby irrevocably and unconditionally undertake to indemnify and keep indemnified in full you and all Indemnified Parties in accordance with clauses 1 to 10 under the laws of the Republic of Singapore.</p>"
-                + "<p style=\"margin-top:24px;\">Yours faithfully,<br/>For and on behalf of <strong>" + esc(companyName) + "</strong><br/><br/>_________________________<br/>" + esc(dirName) + "</p>"
-                + "</div>";
-    }
-
-    private String renderCorpRepCertHtml(String companyName, Map<String, Object> sh, String today) {
-        String corpName = esc(str(sh, "companyName", str(sh, "name", "HOLDING COMPANY")));
-        String uen = esc(str(sh, "uen", str(sh, "idNum", "")));
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<div style=\"text-align:center;\"><strong>" + corpName + "</strong>" + (uen.isEmpty() ? "" : "<br/>(UEN: " + uen + ")") + "</div>"
-                + "<h3 style=\"text-align:center;\">CERTIFICATE OF APPOINTMENT OF CORPORATE REPRESENTATIVE</h3>"
-                + "<p>The Board of Directors of <strong>" + corpName + "</strong> hereby certifies that its authorized representative is appointed as the Corporate Representative to represent the Company at all general meetings of <strong>" + esc(companyName) + "</strong> and to exercise all rights and powers on behalf of <strong>" + corpName + "</strong>.</p>"
-                + "<p>Dated this: " + today + "</p>"
-                + "<p style=\"margin-top:24px;\">__________________________________<br/>Director / Authorised Representative of " + corpName + "</p>"
-                + "</div>";
-    }
-
-    private String renderDpoConsentHtml(String companyName, Map<String, Object> dpo, String today) {
-        String name = esc(str(dpo, "fullName", str(dpo, "name", "")));
-        String idNum = esc(str(dpo, "idNumber", str(dpo, "idNum", "")));
-        String addr = esc(str(dpo, "residentialAddress", str(dpo, "addr", "")));
-        String email = esc(str(dpo, "email", ""));
-        String phone = esc(str(dpo, "mobile", str(dpo, "phone", "")));
-
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<p>Date: " + today + "</p>"
-                + "<p>To: The Company Secretary, Globalisor Pte. Ltd., 10 Anson Road, #16-04, International Plaza, Singapore 079903</p>"
-                + "<p><strong>Subject: Consent to Act as Data Protection Officer (\"DPO\")</strong></p>"
-                + "<p>I, <strong>" + name + "</strong>, NRIC/Passport No. <strong>" + idNum + "</strong>, residing at <strong>" + addr + "</strong>, hereby consent to act as the Data Protection Officer (\"DPO\") of <strong>" + esc(companyName) + "</strong> with effect from the date of incorporation.</p>"
-                + "<p>Email: " + email + "<br/>Contact Number: " + phone + "</p>"
-                + "<p style=\"margin-top:24px;\">Yours faithfully,<br/><br/>_________________________<br/>" + name + " (Director / DPO)</p>"
-                + "</div>";
-    }
-
-    private String renderDirectorsResolutionHtml(String companyName, String regAddress, List<Map<String, Object>> directors,
-                                                 List<Map<String, Object>> shareholders, Map<String, Object> cap,
-                                                 String fyeDayMonth, String fyeDate, String dpoName, String today) {
-        String currency = esc(str(cap, "currency", "SGD"));
-        StringBuilder dirRows = new StringBuilder();
-        for (Map<String, Object> d : directors) {
-            dirRows.append("<tr><td style=\"padding:6px;border:1px solid #cbd5e1;\">")
-                    .append(esc(str(d, "fullName", str(d, "name", ""))))
-                    .append(" (").append(esc(str(d, "idNumber", str(d, "idNum", "")))).append(")</td>")
-                    .append("<td style=\"padding:6px;border:1px solid #cbd5e1;\">On the Date of Incorporation</td></tr>");
-        }
-        StringBuilder allotRows = new StringBuilder();
-        for (Map<String, Object> s : shareholders) {
-            allotRows.append("<div><strong>").append(esc(str(s, "fullName", str(s, "companyName", str(s, "name", "")))))
-                    .append("</strong> — ").append(esc(str(s, "shares", str(s, "numberOfShares", "1000")))).append(" Ordinary Shares</div>");
-        }
-
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<h3 style=\"text-align:center;border-bottom:2px solid #0f172a;padding-bottom:8px;\">DIRECTORS' RESOLUTION IN WRITING PASSED PURSUANT TO THE COMPANY'S CONSTITUTION<br/>" + esc(companyName) + "</h3>"
-                + "<p><strong>1. INCORPORATION OF COMPANY:</strong> Noted that the Company has been incorporated.</p>"
-                + "<p><strong>2. FIRST DIRECTORS:</strong></p>"
-                + "<table style=\"width:100%;border-collapse:collapse;margin-bottom:10px;\">" + dirRows + "</table>"
-                + "<p><strong>3. SECRETARY &amp; 4. CONSTITUTION:</strong> Resolved that Globalisor Pte. Ltd. be appointed as Secretary and the Constitution filed with ACRA be adopted.</p>"
-                + "<p><strong>5. ALLOTMENT OF SHARES (" + currency + "):</strong></p>" + allotRows
-                + "<p><strong>7. REGISTERED OFFICE:</strong> " + esc(regAddress) + "</p>"
-                + "<p><strong>9. FINANCIAL YEAR END:</strong> Fixed as <strong>" + esc(fyeDayMonth) + "</strong> each year, with the first financial year ending on <strong>" + esc(fyeDate) + "</strong>.</p>"
-                + "<p><strong>11. DATA PROTECTION OFFICER:</strong> Resolved that <strong>" + esc(dpoName) + "</strong> be appointed as DPO.</p>"
-                + "<p style=\"margin-top:20px;\">Date: " + today + " &nbsp;&nbsp;&nbsp; Directors' Signatures: _________________________</p>"
-                + "</div>";
-    }
-
-    private String renderRonsNoticeHtml(String companyName, String regAddress, Map<String, Object> sh, String today) {
-        String sName = esc(str(sh, "fullName", str(sh, "companyName", str(sh, "name", "Shareholder"))));
-        String role = "corporate".equalsIgnoreCase(str(sh, "type", "")) ? "Authorised Signatory, " + sName + " (Corporate Shareholder)" : sName + " (Shareholder)";
-        return "<div style=\"font-family:Georgia,serif;color:#0f172a;line-height:1.55;font-size:13px;\">"
-                + "<p>Date: " + today + "</p>"
-                + "<p>To: The Board of Directors, <strong>" + esc(companyName) + "</strong>, " + esc(regAddress) + "<br/>To: The Company Secretary, Globalisor Pte. Ltd., Singapore</p>"
-                + "<p><strong>Notification and Confirmation for Updating the Register of Nominee Shareholders (RONS)</strong></p>"
-                + "<p>I/We confirm receipt of the Singapore Companies Act 1967 (Sections 386ALA &amp; 386ALB) requirements regarding the Register of Nominee Shareholders (RONS).</p>"
-                + "<p><strong>Are you holding your shares in " + esc(companyName) + " as a nominee for another person or entity?</strong><br/>Reply: ☐ YES &nbsp;&nbsp; ☒ NO</p>"
-                + "<p>Declaration: I/We hereby confirm that the information provided in this letter is true, accurate and complete.</p>"
-                + "<p style=\"margin-top:22px;\">________________________________________________<br/>" + role + "</p>"
-                + "</div>";
     }
 }

@@ -28,10 +28,14 @@ public class DraftDocument {
     private String title;
     private String signerName;
     private String signerRole;
+    private String fileName;
+    private String docxBase64;
     private String htmlContent;
 
     @Indexed
     private String status = "DRAFT"; // DRAFT, SENT_FOR_SIGNATURE, SIGNED
+
+    private Boolean edited = false;
 
     private String createdBy;
     private Long createdAt = System.currentTimeMillis();
