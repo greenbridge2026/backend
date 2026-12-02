@@ -6,12 +6,15 @@ import com.globalisor.backend.model.Kyc;
 import com.globalisor.backend.model.Compliance;
 import com.globalisor.backend.model.Onboarding;
 import com.globalisor.backend.model.Invoice;
+import com.globalisor.backend.model.ClientDocument;
 import com.globalisor.backend.repository.RequirementRepository;
 import com.globalisor.backend.repository.UserRepository;
 import com.globalisor.backend.repository.KycRepository;
 import com.globalisor.backend.repository.ComplianceRepository;
 import com.globalisor.backend.repository.OnboardingRepository;
 import com.globalisor.backend.repository.InvoiceRepository;
+import com.globalisor.backend.repository.ClientDocumentRepository;
+import com.globalisor.backend.service.GcpStorageService;
 import com.globalisor.backend.security.UserDetailsImpl;
 import com.globalisor.backend.security.EncryptionUtils;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -58,6 +61,12 @@ public class RequirementController {
 
     @Autowired
     OnboardingRepository onboardingRepository;
+
+    @Autowired
+    ClientDocumentRepository clientDocumentRepository;
+
+    @Autowired(required = false)
+    GcpStorageService gcpStorageService;
 
     @Autowired
     PasswordEncoder encoder;
@@ -848,5 +857,187 @@ public class RequirementController {
 
         long nextNum = highestNumber + 1;
         return String.format("APP-%04d", nextNum);
+    }
+
+    @PostMapping("/public/{id}/kyc-submit")
+    public ResponseEntity<?> publicSubmitKyc(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        Optional<Requirement> reqOpt = requirementRepository.findById(id);
+        if (reqOpt.isEmpty()) {
+            reqOpt = requirementRepository.findAll().stream()
+                    .filter(r -> id.equalsIgnoreCase(r.getApplicationReferenceNo()))
+                    .findFirst();
+        }
+        if (reqOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+
+        Requirement req = reqOpt.get();
+        Map<String, Object> data = req.getData() != null ? new HashMap<>(req.getData()) : new HashMap<>();
+        String companyName = resolveProposedCompanyName(data);
+        String clientId = req.getUserId() != null && !req.getUserId().isEmpty() ? req.getUserId() : req.getId();
+        String tenantId = req.getTenantId() != null && !req.getTenantId().isEmpty() ? req.getTenantId() : "globalisor";
+
+        String[] kycKeys = {
+                "directorKycRecords", "shareholderKycRecords", "directors", "shareholders",
+                "shareCapital", "fye", "fyeMonth", "fyeDay", "controllers",
+                "additionalControllers", "hasNomineeShareholders", "nomineeShareholderEntries",
+                "kycSubmissionRef", "kycSubmittedAt", "currency", "ordinaryShares",
+                "ordinarySharePrice", "preferenceShares", "preferenceSharePrice", "shareClass"
+        };
+        for (String k : kycKeys) {
+            if (body.containsKey(k) && body.get(k) != null) {
+                data.put(k, body.get(k));
+            }
+        }
+
+        int uploadedCount = 0;
+        for (String listKey : new String[]{"directorKycRecords", "shareholderKycRecords"}) {
+            Object rawList = data.get(listKey);
+            if (rawList instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item instanceof Map<?, ?>) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> rec = (Map<String, Object>) item;
+                        uploadedCount += persistKycRecordDocsToGcp(rec, clientId, companyName, tenantId, listKey);
+                        for (String nestedKey : new String[]{"authorizedReps", "ubos"}) {
+                            Object nested = rec.get(nestedKey);
+                            if (nested instanceof List<?> nList) {
+                                for (Object nItem : nList) {
+                                    if (nItem instanceof Map<?, ?>) {
+                                        @SuppressWarnings("unchecked")
+                                        Map<String, Object> nRec = (Map<String, Object>) nItem;
+                                        uploadedCount += persistKycRecordDocsToGcp(nRec, clientId, companyName, tenantId, nestedKey);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (data.get("directorKycRecords") instanceof List<?> dirKycList && !dirKycList.isEmpty()) {
+            List<Map<String, Object>> normalizedDirs = new java.util.ArrayList<>();
+            for (Object o : dirKycList) {
+                if (o instanceof Map<?, ?> m) {
+                    Map<String, Object> dMap = new HashMap<>();
+                    for (Map.Entry<?, ?> e : m.entrySet()) dMap.put(String.valueOf(e.getKey()), e.getValue());
+                    if (dMap.get("name") == null && dMap.get("fullName") != null) dMap.put("name", dMap.get("fullName"));
+                    normalizedDirs.add(dMap);
+                }
+            }
+            data.put("directors", normalizedDirs);
+        }
+
+        if (data.get("shareholderKycRecords") instanceof List<?> shKycList && !shKycList.isEmpty()) {
+            List<Map<String, Object>> normalizedShs = new java.util.ArrayList<>();
+            for (Object o : shKycList) {
+                if (o instanceof Map<?, ?> m) {
+                    Map<String, Object> sMap = new HashMap<>();
+                    for (Map.Entry<?, ?> e : m.entrySet()) sMap.put(String.valueOf(e.getKey()), e.getValue());
+                    if (sMap.get("name") == null && sMap.get("fullName") != null) sMap.put("name", sMap.get("fullName"));
+                    if (sMap.get("type") == null && sMap.get("slotType") != null) {
+                        sMap.put("type", String.valueOf(sMap.get("slotType")).contains("corporate") ? "corporate" : "individual");
+                    }
+                    if (sMap.get("sharePercent") == null && sMap.get("sharePercentage") != null) {
+                        sMap.put("sharePercent", sMap.get("sharePercentage"));
+                    }
+                    normalizedShs.add(sMap);
+                }
+            }
+            data.put("shareholders", normalizedShs);
+        }
+
+        req.setData(data);
+        req.setUpdatedAt(new Date());
+        requirementRepository.save(req);
+
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "applicationId", req.getId(),
+                "applicationReferenceNo", req.getApplicationReferenceNo() != null ? req.getApplicationReferenceNo() : req.getId(),
+                "uploadedDocumentsCount", uploadedCount
+        ));
+    }
+
+    private int persistKycRecordDocsToGcp(Map<String, Object> rec, String clientId, String companyName, String tenantId, String category) {
+        int count = 0;
+        String personName = rec.get("fullName") != null ? String.valueOf(rec.get("fullName")).trim() : "Party";
+        String[][] docFields = {
+                {"idDocDataUrl", "idDocPreviewUrl", "idDocFileName", "idDocMimeType", "idDocumentUrl", "ID Document"},
+                {"addressDocDataUrl", "addressDocPreviewUrl", "addressDocFileName", "addressDocMimeType", "addressProofUrl", "Address Proof"},
+                {"coiDataUrl", "coiPreviewUrl", "coiFileName", "coiMimeType", "coiUrl", "COI / BizFile"},
+                {"maDataUrl", "maPreviewUrl", "maFileName", "maMimeType", "maUrl", "M&A / Constitution"},
+                {"ownershipChartDataUrl", "ownershipChartPreviewUrl", "ownershipChartFileName", "ownershipChartMimeType", "ownershipChartUrl", "Ownership Chart"}
+        };
+
+        for (String[] df : docFields) {
+            String dataKey = df[0];
+            String previewKey = df[1];
+            String nameKey = df[2];
+            String mimeKey = df[3];
+            String urlKey = df[4];
+            String label = df[5];
+
+            Object rawDataUrl = rec.get(dataKey) != null ? rec.get(dataKey) : rec.get(previewKey);
+            if (rawDataUrl == null) continue;
+            String dataUrl = String.valueOf(rawDataUrl);
+            if (!dataUrl.startsWith("data:")) continue;
+
+            try {
+                int commaIdx = dataUrl.indexOf(',');
+                if (commaIdx <= 0) continue;
+                String header = dataUrl.substring(5, commaIdx);
+                String mimeType = header.split(";")[0];
+                if (rec.get(mimeKey) != null) mimeType = String.valueOf(rec.get(mimeKey));
+                String base64 = dataUrl.substring(commaIdx + 1);
+                byte[] bytes = java.util.Base64.getDecoder().decode(base64);
+
+                String fileName = rec.get(nameKey) != null ? String.valueOf(rec.get(nameKey)).trim() : (personName + "_" + label + ".bin");
+                String ext = fileName.contains(".") ? fileName.substring(fileName.lastIndexOf('.') + 1) : "bin";
+                String safeFileName = System.currentTimeMillis() + "_" + fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                String blobName = String.format("tenants/%s/clients/%s/kyc/%s", tenantId, clientId, safeFileName);
+
+                if (gcpStorageService != null && gcpStorageService.isInitialized()) {
+                    gcpStorageService.uploadFile(blobName, bytes, mimeType);
+                }
+
+                ClientDocument doc = new ClientDocument();
+                doc.setTitle(personName + " - " + label + " (" + fileName + ")");
+                doc.setClientId(clientId);
+                doc.setCompanyName(companyName);
+                doc.setCategory("KYC & Identity");
+                doc.setSubFolder(category);
+                doc.setSuggestedModule("KYC");
+                doc.setOriginalPath(fileName);
+                doc.setFileExtension(ext);
+                doc.setFileSize((long) bytes.length);
+                doc.setTenantId(tenantId);
+                if (gcpStorageService != null && gcpStorageService.isInitialized()) {
+                    doc.setGcsBucket(gcpStorageService.getBucketName());
+                    doc.setGcsBlobName(blobName);
+                }
+                doc.setUploadSource("Client Onboarding Journey");
+                String now = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date());
+                doc.setUploadDate(now);
+                doc.setDate(now.split(" ")[0]);
+                doc.setStatus("pending_review");
+                ClientDocument saved = clientDocumentRepository.save(doc);
+
+                String downloadUrl = "/api/documents/" + saved.getId() + "/download";
+                saved.setFile(downloadUrl);
+                clientDocumentRepository.save(saved);
+
+                rec.put(urlKey, downloadUrl);
+                rec.remove(dataKey);
+                if (previewKey.equals("idDocPreviewUrl") || previewKey.equals("addressDocPreviewUrl")) {
+                    rec.put(previewKey, downloadUrl);
+                }
+                count++;
+            } catch (Exception ex) {
+                System.err.println("Failed to upload KYC doc to GCP: " + ex.getMessage());
+            }
+        }
+        return count;
     }
 }
