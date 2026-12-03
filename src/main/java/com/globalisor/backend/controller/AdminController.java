@@ -1526,6 +1526,36 @@ public class AdminController {
         ));
     }
 
+    @PostMapping(value = {"/applications/{id}/name-check", "/admin/applications/{id}/name-check"})
+    public ResponseEntity<?> saveApplicationNameCheck(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        Optional<Requirement> reqOpt = findRequirementFlexible(id);
+        if (reqOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+        Requirement req = reqOpt.get();
+        Map<String, Object> data = req.getData() != null ? new HashMap<>(req.getData()) : new HashMap<>();
+
+        @SuppressWarnings("unchecked")
+        Map<String, Object> nameChecks = data.get("nameChecks") instanceof Map<?, ?>
+                ? new HashMap<>((Map<String, Object>) data.get("nameChecks"))
+                : new HashMap<>();
+
+        String name = body.get("name") != null ? String.valueOf(body.get("name")).trim() : "";
+        String key = body.get("index") != null ? "names[" + body.get("index") + "]" : "";
+        Map<String, Object> entry = new HashMap<>(body);
+        entry.put("checkedAt", System.currentTimeMillis());
+
+        if (!key.isEmpty()) nameChecks.put(key, entry);
+        if (!name.isEmpty()) nameChecks.put(name, entry);
+
+        data.put("nameChecks", nameChecks);
+        req.setData(data);
+        req.setUpdatedAt(new Date());
+        requirementRepository.save(req);
+
+        return ResponseEntity.ok(Map.of("success", true, "nameChecks", nameChecks));
+    }
+
     @PostMapping(value = {"/applications/{id}/pickup", "/admin/applications/{id}/pickup"})
     public ResponseEntity<?> pickupApplication(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body) {
         Optional<Requirement> reqOpt = findRequirementFlexible(id);
