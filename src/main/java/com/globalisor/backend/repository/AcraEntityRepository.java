@@ -15,6 +15,8 @@ public interface AcraEntityRepository extends MongoRepository<AcraEntity, String
 
     Optional<AcraEntity> findByUen(String uen);
 
+    Optional<AcraEntity> findFirstByPostalCode(String postalCode);
+
     List<AcraEntity> findByNormalizedName(String normalizedName);
 
     List<AcraEntity> findByBaseName(String baseName);

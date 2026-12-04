@@ -17,11 +17,14 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 @Service
 public class EmailService {
 
     private static final Logger logger = LoggerFactory.getLogger(EmailService.class);
+    private final ExecutorService emailExecutor = Executors.newFixedThreadPool(4);
 
     @Value("${mail.host:}")
     private String mailHost;
@@ -403,10 +406,34 @@ public class EmailService {
     }
 
     /**
-     * Core email dispatch pipeline: attempts SMTP delivery if configured, otherwise falls back to
-     * structured console logging & MongoDB audit persistence.
+     * Core email dispatch pipeline: runs asynchronously on a background thread pool so HTTP requests
+     * return immediately without blocking on SMTP handshakes (unless metadata contains sync=true).
      */
     private boolean dispatchEmail(
+            String recipientEmail,
+            String recipientName,
+            String subject,
+            String htmlBody,
+            String textBody,
+            String emailType,
+            String applicationRef,
+            Map<String, Object> metadata
+    ) {
+        boolean runSync = metadata != null && Boolean.TRUE.equals(metadata.get("sync"));
+        if (runSync) {
+            return dispatchEmailSync(recipientEmail, recipientName, subject, htmlBody, textBody, emailType, applicationRef, metadata);
+        }
+        emailExecutor.submit(() -> {
+            try {
+                dispatchEmailSync(recipientEmail, recipientName, subject, htmlBody, textBody, emailType, applicationRef, metadata);
+            } catch (Exception ex) {
+                logger.warn("Background email dispatch error for {}: {}", recipientEmail, ex.getMessage());
+            }
+        });
+        return true;
+    }
+
+    private boolean dispatchEmailSync(
             String recipientEmail,
             String recipientName,
             String subject,

@@ -66,6 +66,21 @@ public class RequirementController {
     ClientDocumentRepository clientDocumentRepository;
 
     @Autowired(required = false)
+    com.globalisor.backend.repository.AcraEntityRepository acraEntityRepository;
+
+    @org.springframework.beans.factory.annotation.Value("${onemap.api.token:}")
+    private String oneMapApiToken;
+
+    @org.springframework.beans.factory.annotation.Value("${onemap.email:}")
+    private String oneMapEmail;
+
+    @org.springframework.beans.factory.annotation.Value("${onemap.password:}")
+    private String oneMapPassword;
+
+    private volatile String cachedOneMapToken = null;
+    private volatile long cachedOneMapTokenExpiry = 0L;
+
+    @Autowired(required = false)
     GcpStorageService gcpStorageService;
 
     @Autowired
@@ -1039,5 +1054,124 @@ public class RequirementController {
             }
         }
         return count;
+    }
+
+    @GetMapping("/public/postal-lookup")
+    public ResponseEntity<?> lookupSingaporePostalCode(@RequestParam("postalCode") String postalCode) {
+        String pc = postalCode != null ? postalCode.replaceAll("\\D", "") : "";
+        if (pc.length() != 6) {
+            return ResponseEntity.badRequest().body(Map.of("found", false, "error", "Postal code must be 6 digits"));
+        }
+
+        // 1. Try OneMap v2 (auto-refreshes 3-day token using ONEMAP_EMAIL/ONEMAP_PASSWORD if configured)
+        String token = getValidOneMapToken(false);
+        if (token != null && !token.isEmpty()) {
+            try {
+                java.net.URL url = new java.net.URL("https://www.onemap.gov.sg/api/common/elastic/search?searchVal=" + pc + "&returnGeom=N&getAddrDetails=Y");
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setRequestProperty("Authorization", "Bearer " + token);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                if (conn.getResponseCode() == 401) {
+                    token = getValidOneMapToken(true);
+                    if (token != null && !token.isEmpty()) {
+                        conn = (java.net.HttpURLConnection) url.openConnection();
+                        conn.setRequestMethod("GET");
+                        conn.setRequestProperty("Authorization", "Bearer " + token);
+                        conn.setConnectTimeout(5000);
+                        conn.setReadTimeout(5000);
+                    }
+                }
+                if (conn.getResponseCode() == 200) {
+                    String json = new String(conn.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    com.fasterxml.jackson.databind.JsonNode root = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
+                    com.fasterxml.jackson.databind.JsonNode results = root.path("results");
+                    if (results.isArray() && results.size() > 0) {
+                        com.fasterxml.jackson.databind.JsonNode r0 = results.get(0);
+                        String blk = r0.path("BLK_NO").asText("");
+                        String road = r0.path("ROAD_NAME").asText("");
+                        String bldg = r0.path("BUILDING").asText("");
+                        String addr = r0.path("ADDRESS").asText("");
+                        String line = (blk + " " + road).trim();
+                        if (!bldg.isEmpty() && !"NIL".equalsIgnoreCase(bldg)) line = (line + " " + bldg).trim();
+                        if (line.isEmpty()) line = addr;
+                        if (!line.isEmpty()) {
+                            return ResponseEntity.ok(Map.of("found", true, "postalCode", pc, "street", line, "source", "onemap"));
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 2. Check ACRA Entity Warehouse (2.1M+ Singapore registered addresses)
+        if (acraEntityRepository != null) {
+            try {
+                Optional<com.globalisor.backend.model.AcraEntity> ent = acraEntityRepository.findFirstByPostalCode(pc);
+                if (ent.isPresent() && ent.get().getStreetName() != null && !ent.get().getStreetName().trim().isEmpty()) {
+                    return ResponseEntity.ok(Map.of("found", true, "postalCode", pc, "street", ent.get().getStreetName().trim(), "source", "acra"));
+                }
+            } catch (Exception ignored) {}
+        }
+
+        // 3. Fallback to Nominatim OpenStreetMap
+        try {
+            java.net.URL url = new java.net.URL("https://nominatim.openstreetmap.org/search?postalcode=" + pc + "&country=Singapore&format=json&addressdetails=1");
+            java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setRequestProperty("User-Agent", "GlobalisorCorpSec/1.0");
+            conn.setConnectTimeout(5000);
+            conn.setReadTimeout(5000);
+            if (conn.getResponseCode() == 200) {
+                String json = new String(conn.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                com.fasterxml.jackson.databind.JsonNode arr = new com.fasterxml.jackson.databind.ObjectMapper().readTree(json);
+                if (arr.isArray() && arr.size() > 0) {
+                    com.fasterxml.jackson.databind.JsonNode addr = arr.get(0).path("address");
+                    String house = addr.path("house_number").asText("");
+                    String road = addr.path("road").asText("");
+                    String line = (house + " " + road).trim();
+                    if (!line.isEmpty()) {
+                        return ResponseEntity.ok(Map.of("found", true, "postalCode", pc, "street", line, "source", "osm"));
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+
+        return ResponseEntity.ok(Map.of("found", false, "postalCode", pc, "street", ""));
+    }
+
+    private synchronized String getValidOneMapToken(boolean forceRefresh) {
+        long now = System.currentTimeMillis();
+        if (!forceRefresh && cachedOneMapToken != null && now < cachedOneMapTokenExpiry) {
+            return cachedOneMapToken;
+        }
+        String email = (oneMapEmail != null && !oneMapEmail.trim().isEmpty()) ? oneMapEmail.trim() : System.getenv("ONEMAP_EMAIL");
+        String pwd = (oneMapPassword != null && !oneMapPassword.trim().isEmpty()) ? oneMapPassword.trim() : System.getenv("ONEMAP_PASSWORD");
+        if (email != null && !email.isEmpty() && pwd != null && !pwd.isEmpty()) {
+            try {
+                java.net.URL url = new java.net.URL("https://www.onemap.gov.sg/api/auth/post/getToken");
+                java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("POST");
+                conn.setRequestProperty("Content-Type", "application/json");
+                conn.setDoOutput(true);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                String body = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(Map.of("email", email, "password", pwd));
+                conn.getOutputStream().write(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                if (conn.getResponseCode() == 200) {
+                    String resp = new String(conn.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+                    com.fasterxml.jackson.databind.JsonNode node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(resp);
+                    String accessToken = node.path("access_token").asText("");
+                    if (!accessToken.isEmpty()) {
+                        cachedOneMapToken = accessToken;
+                        long expSec = node.path("expiry_timestamp").asLong(0L);
+                        cachedOneMapTokenExpiry = expSec > 0 ? (expSec * 1000L - 60_000L) : (now + 2L * 24 * 60 * 60 * 1000L);
+                        return cachedOneMapToken;
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        String staticToken = (oneMapApiToken != null && !oneMapApiToken.trim().isEmpty()) ? oneMapApiToken.trim() : System.getenv("ONEMAP_API_TOKEN");
+        return staticToken != null ? staticToken.trim() : "";
     }
 }
