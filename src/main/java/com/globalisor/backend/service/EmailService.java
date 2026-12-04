@@ -1261,6 +1261,111 @@ public class EmailService {
         );
     }
 
+    public boolean sendOnboardingSubmissionEmail(
+            String recipientEmail,
+            String contactName,
+            String referenceNumber,
+            String approvedName,
+            List<String> proposedNames,
+            int numberOfOfficers,
+            String submissionUrl,
+            String linkExpiry
+    ) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+            return false;
+        }
+        String safeName = (contactName != null && !contactName.trim().isEmpty()) ? contactName.trim() : "Valued Client";
+        String safeRef = (referenceNumber != null && !referenceNumber.trim().isEmpty()) ? referenceNumber.trim() : ("APP-" + System.currentTimeMillis());
+        List<String> names = proposedNames != null ? proposedNames : Collections.emptyList();
+        String n1 = names.size() > 0 && names.get(0) != null ? names.get(0).trim() : (approvedName != null ? approvedName : "Proposed Name 1");
+        String n2 = names.size() > 1 && names.get(1) != null ? names.get(1).trim() : "-";
+        String n3 = names.size() > 2 && names.get(2) != null ? names.get(2).trim() : "-";
+        String safeApproved = (approvedName != null && !approvedName.trim().isEmpty()) ? approvedName.trim() : n1;
+        String safeUrl = (submissionUrl != null && !submissionUrl.trim().isEmpty()) ? submissionUrl.trim() : (portalBaseUrl + "/client/portal.html?tab=onboarding");
+        String safeExpiry = (linkExpiry != null && !linkExpiry.trim().isEmpty()) ? linkExpiry.trim() : "7 days";
+        int officers = Math.max(numberOfOfficers, 1);
+        String support = (mailFrom != null && !mailFrom.trim().isEmpty()) ? mailFrom.trim() : "support@globalisor.com";
+
+        String subject = "ACRA Name Check & KYC Document Submission - " + safeApproved + " (" + safeRef + ")";
+
+        StringBuilder html = new StringBuilder();
+        html.append("<!DOCTYPE html><html><body style='margin:0;padding:0;background:#f8fafc;font-family:Arial,Helvetica,sans-serif;color:#1e293b;'>");
+        html.append("<div style='max-width:640px;margin:24px auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;'>");
+        html.append("<div style='padding:24px 28px 16px;border-bottom:1px solid #f1f5f9;'>");
+        html.append("<div style='font-size:20px;font-weight:800;color:#0f172a;'>Globalisor</div>");
+        html.append("<div style='font-size:10px;font-weight:700;letter-spacing:0.08em;color:#64748b;text-transform:uppercase;margin-top:2px;'>ACRA-REGISTERED CORPORATE SERVICE PROVIDER · SINGAPORE</div>");
+        html.append("</div><div style='padding:24px 28px;'>");
+        html.append("<h2 style='margin:0 0 10px;font-size:18px;color:#0f172a;'>Dear ").append(escapeHtml(safeName)).append(",</h2>");
+        html.append("<p style='font-size:13px;line-height:1.6;color:#475569;margin:0 0 10px;'>Thank you for submitting your onboarding journey. Your proposed company details and officer KYC submission have been recorded for ACRA clearance.</p>");
+        html.append("<div style='background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:12px 16px;margin:16px 0;font-size:13px;'>");
+        html.append("<div><strong>Filing Reference:</strong> ").append(escapeHtml(safeRef)).append("</div>");
+        html.append("<div style='margin-top:4px;'><strong>Company Name to Proceed With:</strong> ").append(escapeHtml(safeApproved)).append("</div>");
+        html.append("</div>");
+        html.append("<h4 style='margin:16px 0 8px;font-size:13px;color:#0f172a;'>ACRA name availability</h4>");
+        html.append("<table width='100%' cellpadding='8' cellspacing='0' style='border-collapse:collapse;font-size:12px;border:1px solid #e2e8f0;'>");
+        html.append("<tr style='background:#f1f5f9;text-align:left;'><th>Preference</th><th>Proposed name</th><th>ACRA availability</th></tr>");
+        html.append("<tr><td>1</td><td>").append(escapeHtml(n1)).append("</td><td style='color:#16a34a;font-weight:700;'>✓ Available</td></tr>");
+        html.append("<tr style='background:#fafafa;'><td>2</td><td>").append(escapeHtml(n2)).append("</td><td style='color:#64748b;'>").append("-".equals(n2) ? "—" : "✓ Checked").append("</td></tr>");
+        html.append("<tr><td>3</td><td>").append(escapeHtml(n3)).append("</td><td style='color:#64748b;'>").append("-".equals(n3) ? "—" : "✓ Checked").append("</td></tr>");
+        html.append("</table>");
+        html.append("<div style='text-align:center;margin:20px 0 8px;'><a href='").append(escapeHtml(safeUrl)).append("' style='display:inline-block;background:#fbbf24;color:#0f172a;font-weight:700;font-size:13px;padding:12px 24px;border-radius:8px;text-decoration:none;'>Submit KYC information and documents</a></div>");
+        html.append("<p style='text-align:center;font-size:11px;color:#64748b;margin:0 0 18px;'>This secure link is unique to you and expires in ").append(escapeHtml(safeExpiry)).append(". Please do not forward it.</p>");
+        html.append("<h4 style='margin:16px 0 6px;font-size:13px;color:#0369a1;'>Individuals: directors and shareholders (").append(officers).append(" officers)</h4>");
+        html.append("<table width='100%' cellpadding='8' cellspacing='0' style='border-collapse:collapse;font-size:11.5px;border:1px solid #e2e8f0;'>");
+        html.append("<tr style='background:#eff6ff;text-align:left;'><th>Who</th><th>ID proof</th><th>Address proof</th><th>Contact details</th></tr>");
+        html.append("<tr><td>Singapore NRIC / FIN holders</td><td>NRIC / FIN card</td><td>Bank statement, utility bill or mobile bill (last 3 months) if address differs from NRIC/FIN</td><td>Email &amp; contact number</td></tr>");
+        html.append("<tr style='background:#fafafa;'><td>Foreigners without NRIC / FIN</td><td>Notarised passport</td><td>Notarised address proof dated within last 3 months</td><td>Email &amp; contact number</td></tr>");
+        html.append("</table>");
+        html.append("<h4 style='margin:16px 0 6px;font-size:13px;color:#0369a1;'>Corporate shareholder</h4>");
+        html.append("<table width='100%' cellpadding='8' cellspacing='0' style='border-collapse:collapse;font-size:11.5px;border:1px solid #e2e8f0;'>");
+        html.append("<tr style='background:#eff6ff;text-align:left;'><th>Document</th><th>What we accept</th></tr>");
+        html.append("<tr><td>Company registration</td><td>Certificate of Incorporation, ACRA BizFile or business profile</td></tr>");
+        html.append("<tr style='background:#fafafa;'><td>Registered address proof</td><td>Utility bill, bank statement or official proof (within 3 months)</td></tr>");
+        html.append("<tr><td>Constitution</td><td>Memorandum &amp; Articles / Company Constitution</td></tr>");
+        html.append("<tr style='background:#fafafa;'><td>Ownership chart &amp; UBO</td><td>Chart showing UBOs + ID &amp; address proof for Authorised Representative and each UBO</td></tr>");
+        html.append("</table>");
+        html.append("<h4 style='margin:18px 0 8px;font-size:13px;color:#0f172a;'>Where you are in the process</h4>");
+        html.append("<ol style='font-size:12px;color:#475569;padding-left:18px;line-height:1.7;'>");
+        html.append("<li><strong>✓ Information Review &amp; Name Check</strong> — Initial review completed</li>");
+        html.append("<li><strong>✓ Secure Link to Proceed</strong> — Portal onboarding link issued</li>");
+        html.append("<li><strong><span style='color:#1d4ed8;'>Officer Identity &amp; KYC Verification (YOU ARE HERE)</span></strong></li>");
+        html.append("<li>Name Reservation, Documents &amp; Digital Signing</li>");
+        html.append("<li>ACRA Registration, UEN, BizFile &amp; Constitution</li>");
+        html.append("</ol>");
+        html.append("<h4 style='margin:16px 0 6px;font-size:13px;color:#0f172a;'>Important</h4>");
+        html.append("<ul style='font-size:11.5px;color:#475569;padding-left:18px;line-height:1.6;'>");
+        html.append("<li>Upload clear photos or scans in PNG, JPG or PDF format inside your secure portal.</li>");
+        html.append("<li>Our compliance team begins KYC verification immediately after submission.</li>");
+        html.append("<li>For security, never send ID or address documents via email or messaging apps.</li>");
+        html.append("</ul>");
+        html.append("<p style='font-size:12px;color:#475569;margin-top:16px;'>If you have any questions, contact us at <a href='mailto:").append(escapeHtml(support)).append("'>").append(escapeHtml(support)).append("</a> and quote reference <strong>").append(escapeHtml(safeRef)).append("</strong>.<br/><br/>Kind regards,<br/><strong>The Globalisor Team</strong></p>");
+        html.append("</div></div></body></html>");
+
+        String text = "Dear " + safeName + ",\n\n"
+                + "Filing Reference: " + safeRef + "\n"
+                + "Company Name to Proceed With: " + safeApproved + "\n"
+                + "Proposed Names: 1) " + n1 + " | 2) " + n2 + " | 3) " + n3 + "\n"
+                + "Officers Count: " + officers + "\n"
+                + "Portal Link: " + safeUrl + " (expires in " + safeExpiry + ")\n\n"
+                + "Current Stage: 3. Officer Identity & KYC Verification (YOU ARE HERE)\n\n"
+                + "Support: " + support + "\nKind regards,\nThe Globalisor Team\n";
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("applicationRef", safeRef);
+        metadata.put("companyName", safeApproved);
+        metadata.put("officers", officers);
+        return dispatchEmail(
+                recipientEmail.trim(),
+                safeName,
+                subject,
+                html.toString(),
+                text,
+                "ONBOARDING_KYC_SUBMISSION",
+                safeRef,
+                metadata
+        );
+    }
+
     private String escapeHtml(String input) {
         if (input == null) return "";
         return input.replace("&", "&amp;")

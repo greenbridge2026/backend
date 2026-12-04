@@ -1002,6 +1002,82 @@ public class OnboardingController {
         return String.valueOf(maxId + 1);
     }
 
+    @PostMapping("/{id}/submit")
+    public ResponseEntity<?> submitOnboardingJourney(@PathVariable String id,
+                                                     @RequestBody(required = false) Map<String, Object> body) {
+        Optional<Onboarding> opt = onboardingRepository.findById(id);
+        if (opt.isEmpty()) return ResponseEntity.notFound().build();
+        Onboarding ob = opt.get();
+
+        ob.setStatus("submitted");
+        ob.setUpdatedAt(System.currentTimeMillis());
+        ob.getAuditLogs().add("Onboarding journey submitted at " + new Date());
+        Onboarding saved = onboardingRepository.save(ob);
+
+        String recipientEmail = ob.getClientEmail();
+        String clientName = ob.getClientName() != null ? ob.getClientName() : "Valued Client";
+        if ((recipientEmail == null || recipientEmail.trim().isEmpty()) && ob.getClientId() != null) {
+            Optional<User> uOpt = userRepository.findById(ob.getClientId());
+            if (uOpt.isPresent()) {
+                User u = uOpt.get();
+                if (u.getEmail() != null && !u.getEmail().trim().isEmpty()) recipientEmail = u.getEmail().trim();
+                if ((clientName == null || clientName.isBlank()) && u.getFirstName() != null) {
+                    clientName = (u.getFirstName() + " " + (u.getLastName() != null ? u.getLastName() : "")).trim();
+                }
+            }
+        }
+
+        String companyName = "Proposed Singapore Company";
+        List<String> proposedNames = new ArrayList<>();
+        int officersCount = 1;
+        if (body != null && body.get("requirements") instanceof Map<?, ?> reqMap) {
+            Object cn = reqMap.get("companyName");
+            if (cn != null && !String.valueOf(cn).isBlank()) companyName = String.valueOf(cn).trim();
+            Object ns = reqMap.get("names");
+            if (ns instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item != null && !String.valueOf(item).isBlank()) proposedNames.add(String.valueOf(item).trim());
+                }
+            }
+            Object ld = reqMap.get("localDirectors");
+            Object fd = reqMap.get("foreignDirectors");
+            Object is = reqMap.get("individualShareholders");
+            int total = 0;
+            try { total += ld != null ? Integer.parseInt(String.valueOf(ld)) : 0; } catch (Exception ignored) {}
+            try { total += fd != null ? Integer.parseInt(String.valueOf(fd)) : 0; } catch (Exception ignored) {}
+            try { total += is != null ? Integer.parseInt(String.valueOf(is)) : 0; } catch (Exception ignored) {}
+            if (total > 0) officersCount = total;
+        }
+        if (proposedNames.isEmpty()) proposedNames.add(companyName);
+
+        boolean emailDispatched = false;
+        if (recipientEmail != null && !recipientEmail.trim().isEmpty()) {
+            emailDispatched = emailService.sendOnboardingSubmissionEmail(
+                    recipientEmail,
+                    clientName,
+                    ob.getDisplayClientId() != null ? ("APP-" + ob.getDisplayClientId()) : ob.getId(),
+                    companyName,
+                    proposedNames,
+                    officersCount,
+                    "/client/portal.html?tab=onboarding",
+                    "7 days"
+            );
+        }
+
+        try {
+            notificationService.sendNotification("admin",
+                    "Onboarding Submitted: " + companyName,
+                    clientName + " submitted Onboarding & KYC details for review.",
+                    "onboarding", saved.getId(), "Info");
+        } catch (Exception ignored) {}
+
+        Map<String, Object> resp = new HashMap<>();
+        resp.put("success", true);
+        resp.put("emailDispatched", emailDispatched);
+        resp.put("onboarding", saved);
+        return ResponseEntity.ok(resp);
+    }
+
     @jakarta.annotation.PostConstruct
     public void migrateExistingDisplayClientIds() {
         List<Onboarding> all = onboardingRepository.findAll();
