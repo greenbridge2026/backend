@@ -46,7 +46,8 @@ public class TaskController {
 
     @GetMapping("/form-options")
     public ResponseEntity<Map<String, Object>> getTaskFormOptions() {
-        return ResponseEntity.ok(taskService.getTaskFormOptions());
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        return ResponseEntity.ok(taskService.getTaskFormOptions(activeTenant));
     }
 
     @GetMapping("/{id}")

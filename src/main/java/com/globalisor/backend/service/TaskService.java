@@ -752,6 +752,10 @@ public class TaskService {
     }
 
     public Map<String, Object> getTaskFormOptions() {
+        return getTaskFormOptions("globalisor");
+    }
+
+    public Map<String, Object> getTaskFormOptions(String activeTenant) {
         Map<String, Map<String, Object>> entityMap = new LinkedHashMap<>();
 
         // 1. Collect entities from Onboarding
@@ -830,11 +834,13 @@ public class TaskService {
         List<Map<String, Object>> companies = new ArrayList<>(entityMap.values());
         companies.sort((a, b) -> ((String) a.get("companyName")).compareToIgnoreCase((String) b.get("companyName")));
 
-        // 4. Collect Specialists / Assignees
+        // 4. Collect Specialists / Assignees (STAFF for active tenant only)
         List<Map<String, Object>> assignees = new ArrayList<>();
         if (userRepository != null) {
             try {
-                userRepository.findByRoleIn(List.of("STAFF", "ADMIN", "staff", "admin"))
+                userRepository.findByRoleIn(List.of("STAFF", "staff"))
+                        .stream()
+                        .filter(u -> com.globalisor.backend.security.TenantContext.matchesTenant(u.getTenantId(), activeTenant))
                         .forEach(u -> {
                             String name = ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim();
                             if (name.isEmpty()) {
@@ -858,22 +864,14 @@ public class TaskService {
             } catch (Exception ignored) {}
         }
 
-        if (assignees.stream().noneMatch(s -> "ADMIN".equalsIgnoreCase((String) s.get("role")) || "usr-admin".equals(s.get("id")))) {
-            Map<String, Object> admin = new HashMap<>();
-            admin.put("id", "usr-admin");
-            admin.put("name", "Admin User");
-            admin.put("role", "ADMIN");
-            admin.put("email", "admin@globalisor.com");
-            admin.put("avatar", "AU");
-            assignees.add(0, admin);
-        }
-        if (assignees.stream().noneMatch(s -> "usr-staff".equals(s.get("id")))) {
+        // Only add a fallback placeholder if no real staff exist in DB for this tenant
+        if (assignees.isEmpty()) {
             Map<String, Object> staff = new HashMap<>();
             staff.put("id", "usr-staff");
-            staff.put("name", "Sarah Lim");
+            staff.put("name", "Staff Specialist");
             staff.put("role", "STAFF");
             staff.put("email", "staff@globalisor.com");
-            staff.put("avatar", "SL");
+            staff.put("avatar", "SS");
             assignees.add(staff);
         }
 
