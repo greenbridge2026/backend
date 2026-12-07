@@ -973,8 +973,8 @@ public class DocumentMigrationController {
         }
     }
 
-    // View PDF Inline (Streaming to avoid heap allocation)
-    @GetMapping("/{id}/view")
+    // View or Download Inline (Streaming to avoid heap allocation)
+    @GetMapping({"/{id}/view", "/{id}/download"})
     public ResponseEntity<?> viewDocument(@PathVariable("id") String id) {
         Optional<ClientDocument> optional = clientDocumentRepository.findById(id);
         if (optional.isEmpty()) {
@@ -988,8 +988,17 @@ public class DocumentMigrationController {
                     java.io.InputStream is = gcpStorageService.getDownloadInputStream(doc.getGcsBlobName());
                     org.springframework.core.io.InputStreamResource resource = new org.springframework.core.io.InputStreamResource(is);
                     HttpHeaders headers = new HttpHeaders();
-                    headers.setContentType(MediaType.APPLICATION_PDF);
-                    headers.setContentDisposition(org.springframework.http.ContentDisposition.inline().filename(doc.getTitle() != null ? doc.getTitle() : "document.pdf").build());
+                    String ext = doc.getFileExtension() != null ? doc.getFileExtension().toLowerCase() : "";
+                    MediaType mediaType = MediaType.APPLICATION_PDF;
+                    if ("png".equals(ext)) mediaType = MediaType.IMAGE_PNG;
+                    else if ("jpg".equals(ext) || "jpeg".equals(ext)) mediaType = MediaType.IMAGE_JPEG;
+                    else if ("gif".equals(ext)) mediaType = MediaType.IMAGE_GIF;
+                    else if ("webp".equals(ext)) mediaType = MediaType.parseMediaType("image/webp");
+                    headers.setContentType(mediaType);
+                    String filename = doc.getOriginalPath() != null && !doc.getOriginalPath().isBlank()
+                            ? doc.getOriginalPath()
+                            : (doc.getTitle() != null ? doc.getTitle() : "document.pdf");
+                    headers.setContentDisposition(org.springframework.http.ContentDisposition.inline().filename(filename).build());
                     return ResponseEntity.ok().headers(headers).body(resource);
                 } catch (Exception e) {
                     log.warn("Could not stream blob from GCS for doc {}: {}", id, e.getMessage());
