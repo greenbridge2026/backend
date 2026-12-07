@@ -258,7 +258,20 @@ public class OnboardingController {
     @GetMapping("/client/{clientId}/status")
     public ResponseEntity<?> getPortalStatus(@PathVariable String clientId) {
         Optional<Onboarding> opt = onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(clientId);
+        Optional<Requirement> reqOpt = requirementRepository.findFirstByUserIdOrderByUpdatedAtDesc(clientId);
         Map<String, Object> result = new HashMap<>();
+        String obPayStatus = opt.map(Onboarding::getPaymentStatus).orElse(null);
+        String reqPayStatus = reqOpt.map(Requirement::getPaymentStatus).orElse(null);
+        String paymentStatus = (obPayStatus != null && !obPayStatus.isBlank() && !"NOT_REQUIRED".equalsIgnoreCase(obPayStatus))
+                ? obPayStatus
+                : (reqPayStatus != null && !reqPayStatus.isBlank() ? reqPayStatus : (obPayStatus != null ? obPayStatus : "NOT_REQUIRED"));
+        String obPayDecision = opt.map(Onboarding::getPaymentDecision).orElse(null);
+        String reqPayDecision = reqOpt.map(Requirement::getPaymentDecision).orElse(null);
+        String paymentDecision = (obPayDecision != null && !obPayDecision.isBlank() && !"NOT_SET".equalsIgnoreCase(obPayDecision))
+                ? obPayDecision
+                : (reqPayDecision != null && !reqPayDecision.isBlank() ? reqPayDecision : (obPayDecision != null ? obPayDecision : "NOT_SET"));
+        boolean paymentCompleted = "PAID".equalsIgnoreCase(obPayStatus) || "PAID".equalsIgnoreCase(reqPayStatus);
+
         if (opt.isPresent()) {
             result.put("portalActivated", opt.get().isPortalActivated());
             result.put("status", opt.get().getStatus());
@@ -269,6 +282,9 @@ public class OnboardingController {
             result.put("status", "not_started");
             result.put("progressPercent", 0);
         }
+        result.put("paymentStatus", paymentStatus);
+        result.put("paymentDecision", paymentDecision);
+        result.put("paymentCompleted", paymentCompleted);
         return ResponseEntity.ok(result);
     }
 

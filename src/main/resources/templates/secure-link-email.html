@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Next step: submit your KYC documents for {{approved_name}}</title>
+</head>
+<body style="margin:0;padding:0;background:#F3F6FA;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F3F6FA;padding:24px 12px;">
+<tr><td align="center">
+<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:12px;font-family:Arial,Helvetica,sans-serif;color:#0F172A;">
+
+<tr><td style="padding:30px 34px 0;">
+  <div style="font-size:22px;font-weight:bold;color:#0F172A;">Globalisor</div>
+  <div style="font-size:11px;font-weight:bold;letter-spacing:0.5px;color:#334155;padding-bottom:30px;">ACRA-REGISTERED CORPORATE SERVICE PROVIDER &middot; SINGAPORE</div>
+  <div style="font-size:20px;font-weight:bold;color:#0F172A;padding-bottom:12px;">Dear {{contact_name}},</div>
+  <p style="margin:0 0 10px;font-size:14px;line-height:1.6;color:#334155;">Thank you for your patience. We have completed the initial review of the information you submitted and checked your three proposed company names with ACRA. The results are shown below.</p>
+  <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#334155;">We are now ready to move to the next stage of your incorporation: submitting the Know Your Customer (KYC) information and documents for your proposed officers and shareholders.</p>
+</td></tr>
+
+<tr><td style="padding:0 34px 20px;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-collapse:separate;border-radius:8px;background:#F8FAFC;font-size:13px;">
+    <tr><td style="padding:12px 18px;color:#334155;width:38%;">Filing Reference:</td><td style="padding:12px 18px;font-family:'Courier New',monospace;font-weight:bold;color:#1D3A8A;">{{reference_number}}</td></tr>
+    <tr><td style="padding:0 18px 12px;color:#334155;">Company Name to Proceed With:</td><td style="padding:0 18px 12px;font-weight:bold;color:#0F172A;">{{approved_name}}</td></tr>
+  </table>
+</td></tr>
+
+<tr><td style="padding:0 34px 22px;">
+  <div style="font-size:14px;font-weight:bold;color:#0F172A;padding-bottom:8px;">ACRA name availability</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-collapse:separate;border-radius:8px;font-size:13px;">
+    <tr style="background:#EEF4FF;"><th style="padding:10px;border-bottom:1px solid #C7D9FB;text-align:left;width:22%;color:#0F172A;">Preference</th><th style="padding:10px;border-bottom:1px solid #C7D9FB;text-align:left;color:#0F172A;">Proposed name</th><th style="padding:10px;border-bottom:1px solid #C7D9FB;text-align:left;width:30%;color:#0F172A;">ACRA availability</th></tr>
+    <tr><td style="padding:10px;border-bottom:1px solid #E2E8F0;">1</td><td style="padding:10px;font-weight:bold;border-bottom:1px solid #E2E8F0;">{{name_1}}</td><td style="padding:10px;border-bottom:1px solid #E2E8F0;"><!-- IF name_1_available --><span style="color:#059669;font-weight:bold;">&#10003; Available</span><!-- ELSE --><span style="color:#B91C1C;font-weight:bold;">Not available</span><!-- END IF --></td></tr>
+    <tr><td style="padding:10px;border-bottom:1px solid #E2E8F0;">2</td><td style="padding:10px;font-weight:bold;border-bottom:1px solid #E2E8F0;">{{name_2}}</td><td style="padding:10px;border-bottom:1px solid #E2E8F0;"><!-- IF name_2_available --><span style="color:#059669;font-weight:bold;">&#10003; Available</span><!-- ELSE --><span style="color:#B91C1C;font-weight:bold;">Not available</span><!-- END IF --></td></tr>
+    <tr><td style="padding:10px;">3</td><td style="padding:10px;font-weight:bold;">{{name_3}}</td><td style="padding:10px;"><!-- IF name_3_available --><span style="color:#059669;font-weight:bold;">&#10003; Available</span><!-- ELSE --><span style="color:#B91C1C;font-weight:bold;">Not available</span><!-- END IF --></td></tr>
+  </table>
+  <p style="margin:10px 0 0;font-size:12px;color:#334155;line-height:1.55;">We will proceed with <strong style="color:#0F172A;">{{approved_name}}</strong>, the first available name in your order of preference. If you would like to use a different available name, please contact us at <a href="mailto:{{support_email}}" style="color:#1D4ED8;font-weight:bold;text-decoration:underline;">{{support_email}}</a> before submitting your documents.</p>
+</td></tr>
+
+<tr><td align="center" style="padding:6px 34px 6px;">
+  <a href="{{secure_link}}" style="display:inline-block;background:#FBB300;color:#1A1300;font-weight:bold;font-size:15px;text-decoration:none;padding:14px 32px;border-radius:999px;">Submit KYC information and documents</a>
+</td></tr>
+<tr><td style="padding:8px 34px 26px;">
+  <p style="margin:0;font-size:12px;color:#334155;line-height:1.5;text-align:center;">This secure link is unique to you and expires on <strong style="color:#0F172A;">{{link_expiry}}</strong>. Please do not forward it.</p>
+</td></tr>
+
+<tr><td style="padding:0 34px 8px;">
+  <div style="font-size:16px;font-weight:bold;color:#0F172A;padding-bottom:4px;">Information &amp; documents required</div>
+  <div style="font-size:14px;font-weight:bold;color:#1D4ED8;padding-bottom:10px;">Individuals: directors and shareholders ({{number_of_officers}} officers)</div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-collapse:separate;border-radius:8px;font-size:13px;color:#0F172A;">
+    <tr style="background:#EEF4FF;">
+      <th style="padding:10px 9px;border-bottom:1px solid #C7D9FB;text-align:left;width:24%;color:#0F172A;">Who</th>
+      <th style="padding:10px 9px;border-bottom:1px solid #C7D9FB;text-align:left;width:21%;color:#0F172A;">ID proof</th>
+      <th style="padding:10px 9px;border-bottom:1px solid #C7D9FB;text-align:left;width:35%;color:#0F172A;">Address proof</th>
+      <th style="padding:10px 9px;border-bottom:1px solid #C7D9FB;text-align:left;width:20%;color:#0F172A;">Contact details</th>
+    </tr>
+    <tr>
+      <td style="padding:10px 9px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">Singapore NRIC / FIN holders</td>
+      <td style="padding:10px 9px;vertical-align:top;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">NRIC / FIN card</td>
+      <td style="padding:10px 9px;vertical-align:top;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">Only if your address is different from the address on your NRIC / FIN. Any one of: bank statement, utility bill or mobile bill, dated within the last 3 months.</td>
+      <td style="padding:10px 9px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">Email address &amp; contact number</td>
+    </tr>
+    <tr>
+      <td style="padding:10px 9px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">Foreigners (directors and individual shareholders without an NRIC / FIN)</td>
+      <td style="padding:10px 9px;vertical-align:top;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">Notarised copy of your passport</td>
+      <td style="padding:10px 9px;vertical-align:top;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">Notarised address proof. Any one of: bank statement, utility bill or mobile bill, dated within the last 3 months.</td>
+      <td style="padding:10px 9px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;color:#0F172A;line-height:1.45;">Email address &amp; contact number</td>
+    </tr>
+    <tr style="background:#F8FAFC;">
+      <td colspan="4" style="padding:10px 9px;font-size:12px;color:#1E293B;line-height:1.5;">Any individual shareholder who is not an officer provides the same items (ID proof, address proof, <strong style="color:#0F172A;">email address</strong> and <strong style="color:#0F172A;">contact number</strong>).</td>
+    </tr>
+  </table>
+</td></tr>
+
+<!-- IF corporate_shareholder -->
+<tr><td style="padding:18px 34px 8px;">
+  <div style="font-size:14px;font-weight:bold;color:#1D4ED8;padding-bottom:10px;">Corporate shareholder</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border:1px solid #E2E8F0;border-collapse:separate;border-radius:8px;font-size:13px;color:#0F172A;">
+    <tr style="background:#EEF4FF;"><th style="padding:10px;border-bottom:1px solid #C7D9FB;text-align:left;width:34%;color:#0F172A;">Document</th><th style="padding:10px;border-bottom:1px solid #C7D9FB;text-align:left;color:#0F172A;">What we accept</th></tr>
+    <tr><td style="padding:10px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;">Company registration</td><td style="padding:10px;vertical-align:top;border-bottom:1px solid #E2E8F0;">Certificate of Incorporation, ACRA BizFile or business profile</td></tr>
+    <tr><td style="padding:10px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;">Registered address proof</td><td style="padding:10px;vertical-align:top;border-bottom:1px solid #E2E8F0;">Utility bill, bank statement or official proof, dated within the last 3 months</td></tr>
+    <tr><td style="padding:10px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;">Constitution</td><td style="padding:10px;vertical-align:top;border-bottom:1px solid #E2E8F0;">Memorandum &amp; Articles of Association or Company Constitution</td></tr>
+    <tr><td style="padding:10px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;">Ownership chart</td><td style="padding:10px;vertical-align:top;border-bottom:1px solid #E2E8F0;">Chart showing the ultimate beneficial owners (UBOs)</td></tr>
+    <tr><td style="padding:10px;vertical-align:top;font-weight:bold;border-bottom:1px solid #E2E8F0;">Authorised representative</td><td style="padding:10px;vertical-align:top;border-bottom:1px solid #E2E8F0;"><strong style="color:#0F172A;">Email address</strong>, <strong style="color:#0F172A;">contact number</strong>, ID proof and address proof (as in the table above)</td></tr>
+    <tr><td style="padding:10px;vertical-align:top;font-weight:bold;">Each UBO</td><td style="padding:10px;vertical-align:top;">ID proof and address proof (as in the table above)</td></tr>
+  </table>
+</td></tr>
+<!-- END IF -->
+
+<tr><td style="padding:20px 34px 26px;">
+  <div style="font-size:14px;font-weight:bold;color:#0F172A;padding-bottom:12px;">Where you are in the process</div>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 10px;">
+    <tr><td colspan="2" width="26" valign="top" style="padding:0;"><div style="width:26px;height:26px;line-height:26px;border-radius:13px;background:#059669;color:#FFFFFF;text-align:center;font-size:13px;font-weight:bold;">&#10003;</div></td><td valign="top" style="padding:2px 0 4px 14px;"><span style="font-size:14px;color:#475569;">Information Review &amp; Name Check</span></td></tr>
+    <tr><td width="12" style="padding:0;border-right:2px solid #059669;"></td><td width="14" style="padding:0;"></td><td valign="top" style="padding:0 0 16px 14px;font-size:13px;line-height:1.6;color:#64748B;">Our Globalisor team will review the information you have provided and check that your proposed company name is available with ACRA.</td></tr>
+    <tr><td colspan="2" width="26" valign="top" style="padding:0;"><div style="width:26px;height:26px;line-height:26px;border-radius:13px;background:#059669;color:#FFFFFF;text-align:center;font-size:13px;font-weight:bold;">&#10003;</div></td><td valign="top" style="padding:2px 0 4px 14px;"><span style="font-size:14px;color:#475569;">Secure Link to Proceed</span></td></tr>
+    <tr><td width="12" style="padding:0;border-right:2px solid #059669;"></td><td width="14" style="padding:0;"></td><td valign="top" style="padding:0 0 16px 14px;font-size:13px;line-height:1.6;color:#64748B;">Once the review is complete, we will send you a secure link to proceed with the next stage of the incorporation process.</td></tr>
+    <tr><td colspan="2" width="26" valign="top" style="padding:0;"><div style="width:26px;height:26px;line-height:26px;border-radius:13px;background:#1D4ED8;color:#FFFFFF;text-align:center;font-size:13px;font-weight:bold;">3</div></td><td valign="top" style="padding:2px 0 4px 14px;"><strong style="font-size:14px;color:#0F172A;">Officer Identity &amp; KYC Verification</strong> <span style="font-size:10px;font-weight:bold;letter-spacing:0.5px;color:#FFFFFF;background:#1D4ED8;padding:2px 8px;border-radius:10px;">YOU ARE HERE</span></td></tr>
+    <tr><td width="12" style="padding:0;border-right:2px solid #E2E8F0;"></td><td width="14" style="padding:0;"></td><td valign="top" style="padding:0 0 16px 14px;font-size:13px;line-height:1.6;color:#334155;">Through the secure link, you will be able to provide the required Know Your Customer (KYC) information and supporting documents for the proposed officers and shareholders.</td></tr>
+    <tr><td colspan="2" width="26" valign="top" style="padding:0;"><div style="width:22px;height:22px;line-height:22px;margin:2px;border-radius:13px;border:2px solid #CBD5E1;color:#475569;text-align:center;font-size:12px;font-weight:bold;">4</div></td><td valign="top" style="padding:2px 0 4px 14px;"><span style="font-size:14px;font-weight:bold;color:#0F172A;">Name Reservation, Documents &amp; Digital Signing</span></td></tr>
+    <tr><td width="12" style="padding:0;border-right:2px solid #E2E8F0;"></td><td width="14" style="padding:0;"></td><td valign="top" style="padding:0 0 16px 14px;font-size:13px;line-height:1.6;color:#475569;">After we receive your KYC information, we will reserve your company name with ACRA, prepare your incorporation documents and send them to you for digital signature.</td></tr>
+    <tr><td colspan="2" width="26" valign="top" style="padding:0;"><div style="width:22px;height:22px;line-height:22px;margin:2px;border-radius:13px;border:2px solid #CBD5E1;color:#475569;text-align:center;font-size:12px;font-weight:bold;">5</div></td><td valign="top" style="padding:2px 0 4px 14px;"><span style="font-size:14px;font-weight:bold;color:#0F172A;">ACRA Registration, UEN, BizFile &amp; Constitution</span></td></tr>
+    <tr><td width="12" style="padding:0;"></td><td width="14" style="padding:0;"></td><td valign="top" style="padding:0 0 0px 14px;font-size:13px;line-height:1.6;color:#475569;">Once the signed documents are received, we will register your company with ACRA and provide you with your Unique Entity Number (UEN), BizFile and company constitution.</td></tr>
+  </table>
+</td></tr>
+
+<tr><td style="padding:0 34px 26px;">
+  <div style="font-size:14px;font-weight:bold;color:#0F172A;padding-bottom:8px;">Important</div>
+  <ul style="margin:0 0 20px;padding-left:20px;font-size:13px;line-height:1.7;color:#334155;">
+    <li>Upload clear photos or scans in PNG, JPG or PDF format, in each person&#8217;s own section on the page.</li>
+    <li>Once we receive your documents, our team will begin the KYC verification.</li>
+    <li>For your security, please do not send identification or address documents by email or messaging applications. We will only request such documents through our secure portal.</li>
+  </ul>
+  <p style="margin:0 0 10px;font-size:13px;line-height:1.6;color:#334155;">If you have any questions, please contact us at <a href="mailto:{{support_email}}" style="color:#1D4ED8;font-weight:bold;text-decoration:underline;">{{support_email}}</a> and quote your reference number.</p>
+  <p style="margin:0;font-size:13px;line-height:1.6;color:#334155;">Kind regards,<br><strong style="color:#0F172A;">The Globalisor Team</strong></p>
+</td></tr>
+
+</table>
+</td></tr>
+</table>
+</body>
+</html>

@@ -346,7 +346,7 @@ public class EmailService {
         String safeCompany = (companyName != null && !companyName.trim().isEmpty()) ? companyName.trim() : "Your Company";
         String safeRef = (applicationRef != null && !applicationRef.trim().isEmpty()) ? applicationRef.trim() : "APP-APPROVED";
 
-        String subject = "🎉 Application Approved: Required Documents for Singapore Incorporation [" + safeRef + " - " + safeCompany + "]";
+        String subject = "Next step: submit your KYC documents for " + safeCompany + " [" + safeRef + "]";
 
         String targetRedirect = "/client/portal.html?tab=onboarding";
         String effectivePortalBaseUrl = portalBaseUrl;
@@ -955,114 +955,119 @@ public class EmailService {
             String manualLoginUrl,
             Map<String, Object> data
     ) {
-        String approvalDateStr = new SimpleDateFormat("dd MMM yyyy, hh:mm a 'SGT'").format(new Date());
+        String linkExpiryStr = new SimpleDateFormat("dd MMM yyyy, hh:mm a 'SGT'")
+                .format(new Date(System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000L));
+        String supportEmail = "info@smartcosec.com";
 
-        StringBuilder sb = new StringBuilder();
-        sb.append("<!DOCTYPE html>\n");
-        sb.append("<html lang=\"en\">\n");
-        sb.append("<head>\n");
-        sb.append("  <meta charset=\"UTF-8\">\n");
-        sb.append("  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n");
-        sb.append("  <title>Application Approved - Globalisor</title>\n");
-        sb.append("</head>\n");
-        sb.append("<body style=\"margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1e293b;\">\n");
-        sb.append("  <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"background-color:#f1f5f9;padding:30px 15px;\">\n");
-        sb.append("    <tr>\n");
-        sb.append("      <td align=\"center\">\n");
-        sb.append("        <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"max-width:620px;background-color:#ffffff;border-radius:18px;overflow:hidden;box-shadow:0 4px 14px rgba(0,0,0,0.06);border:1px solid #e2e8f0;\">\n");
-        sb.append("          <tr>\n");
-        sb.append("            <td style=\"background:linear-gradient(135deg, #0f172a 0%, #1e3a8a 50%, #2563eb 100%);padding:36px 36px 30px 36px;color:#ffffff;\">\n");
-        sb.append("              <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\">\n");
-        sb.append("                <tr>\n");
-        sb.append("                  <td>\n");
-        sb.append("                    <div style=\"font-size:24px;font-weight:800;letter-spacing:-0.5px;\">Globalisor</div>\n");
-        sb.append("                    <div style=\"font-size:12px;opacity:0.9;margin-top:3px;text-transform:uppercase;letter-spacing:1px;font-weight:600;\">Singapore Corporate Services & Filing Agent</div>\n");
-        sb.append("                  </td>\n");
-        sb.append("                  <td align=\"right\">\n");
-        sb.append("                    <span style=\"display:inline-block;padding:6px 14px;background:#10b981;border-radius:20px;font-size:11px;font-weight:800;color:#ffffff;letter-spacing:0.5px;\">APPLICATION APPROVED</span>\n");
-        sb.append("                  </td>\n");
-        sb.append("                </tr>\n");
-        sb.append("              </table>\n");
-        sb.append("            </td>\n");
-        sb.append("          </tr>\n");
-        sb.append("          <tr>\n");
-        sb.append("            <td style=\"padding:32px 36px;\">\n");
-        sb.append("              <h2 style=\"margin:0 0 12px 0;font-size:20px;font-weight:700;color:#0f172a;\">Dear ").append(escapeHtml(clientName)).append(",</h2>\n");
-        sb.append("              <p style=\"font-size:14px;line-height:1.6;color:#334155;margin:0 0 20px 0;\">\n");
-        sb.append("                Great news! Your pre-registration application for <strong>").append(escapeHtml(companyName)).append("</strong> has been reviewed and <strong style=\"color:#10b981;\">officially approved</strong> by our corporate secretarial specialists.\n");
-        sb.append("              </p>\n");
-        sb.append("              <div style=\"background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:18px 20px;margin-bottom:24px;\">\n");
-        sb.append("                <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:13px;line-height:1.7;\">\n");
-        sb.append("                  <tr>\n");
-        sb.append("                    <td style=\"color:#64748b;width:45%;\">Application Reference:</td>\n");
-        sb.append("                    <td style=\"font-weight:700;color:#0f172a;\">").append(escapeHtml(applicationRef)).append("</td>\n");
-        sb.append("                  </tr>\n");
-        sb.append("                  <tr>\n");
-        sb.append("                    <td style=\"color:#64748b;\">Approved Company:</td>\n");
-        sb.append("                    <td style=\"font-weight:700;color:#2563eb;\">").append(escapeHtml(companyName)).append("</td>\n");
-        sb.append("                  </tr>\n");
-        sb.append("                  <tr>\n");
-        sb.append("                    <td style=\"color:#64748b;\">Approval Date:</td>\n");
-        sb.append("                    <td style=\"font-weight:600;color:#0f172a;\">").append(approvalDateStr).append("</td>\n");
-        sb.append("                  </tr>\n");
-        sb.append("                  <tr>\n");
-        sb.append("                    <td style=\"color:#64748b;\">Current Status:</td>\n");
-        sb.append("                    <td><span style=\"display:inline-block;padding:2px 8px;border-radius:6px;background:#fef3c7;color:#b45309;font-weight:700;font-size:11px;\">Action Required: Submit ACRA Documents</span></td>\n");
-        sb.append("                  </tr>\n");
-        sb.append("                </table>\n");
-        sb.append("              </div>\n");
-        sb.append("              <div style=\"margin-bottom:24px;\">\n");
-        sb.append("                <div style=\"font-size:14px;font-weight:700;color:#0f172a;margin-bottom:12px;\">Required ACRA Compliance Documents:</div>\n");
-        sb.append("                <p style=\"font-size:13px;line-height:1.5;color:#475569;margin-bottom:14px;\">Under the Singapore Companies Act and ACRA regulatory requirements, please provide the following verification documents to complete the official incorporation filing:</p>\n");
-        sb.append("                <table width=\"100%\" border=\"0\" cellpadding=\"0\" cellspacing=\"0\" style=\"font-size:12px;line-height:1.6;color:#334155;\">\n");
-        sb.append("                  <tr>\n");
-        sb.append("                    <td style=\"vertical-align:top;width:28px;padding-bottom:12px;\"><span style=\"display:inline-block;width:20px;height:20px;background:#dbeafe;color:#2563eb;text-align:center;border-radius:50%;font-weight:bold;line-height:20px;font-size:11px;\">1</span></td>\n");
-        sb.append("                    <td style=\"padding-bottom:12px;\"><strong>Proof of Identity (Directors & Shareholders):</strong><br/><span style=\"color:#64748b;\">• Singapore Residents: Clear copy of NRIC (Front & Back)<br/>• Foreign Officers: Valid International Passport bio-data page (minimum 6 months validity)</span></td>\n");
-        sb.append("                  </tr>\n");
-        sb.append("                  <tr>\n");
-        sb.append("                    <td style=\"vertical-align:top;width:28px;padding-bottom:12px;\"><span style=\"display:inline-block;width:20px;height:20px;background:#dbeafe;color:#2563eb;text-align:center;border-radius:50%;font-weight:bold;line-height:20px;font-size:11px;\">2</span></td>\n");
-        sb.append("                    <td style=\"padding-bottom:12px;\"><strong>Proof of Residential Address:</strong><br/><span style=\"color:#64748b;\">• Recent Utility Bill, Bank/Credit Card Statement, or Government Letter (issued within the last 3 months in English)</span></td>\n");
-        sb.append("                  </tr>\n");
-        sb.append("                  <tr>\n");
-        sb.append("                    <td style=\"vertical-align:top;width:28px;padding-bottom:12px;\"><span style=\"display:inline-block;width:20px;height:20px;background:#dbeafe;color:#2563eb;text-align:center;border-radius:50%;font-weight:bold;line-height:20px;font-size:11px;\">3</span></td>\n");
-        sb.append("                    <td style=\"padding-bottom:12px;\"><strong>Director Consent & Statutory Documents:</strong><br/><span style=\"color:#64748b;\">• Consent to Act as Director (Form 45) & Company Constitution will be prepared for your digital review inside the portal.</span></td>\n");
-        sb.append("                  </tr>\n");
-        sb.append("                </table>\n");
-        sb.append("              </div>\n");
-        sb.append("              <div style=\"text-align:center;margin:32px 0 28px 0;\">\n");
-        sb.append("                <a href=\"").append(escapeHtml(magicUploadUrl)).append("\" style=\"display:inline-block;padding:14px 32px;background:linear-gradient(135deg, #2563eb 0%, #1d4ed8 100%);color:#ffffff;text-decoration:none;border-radius:10px;font-weight:700;font-size:14px;box-shadow:0 4px 12px rgba(37,99,235,0.3);letter-spacing:0.3px;\">Upload ACRA Documents (1-Click Login) &rarr;</a>\n");
-        sb.append("                <div style=\"font-size:11px;color:#94a3b8;margin-top:8px;\">Click above to securely open your portal without entering a password.</div>\n");
-        sb.append("              </div>\n");
-        sb.append("              <div style=\"background:#f1f5f9;border-left:4px solid #2563eb;padding:14px 16px;border-radius:0 8px 8px 0;margin-bottom:24px;\">\n");
-        sb.append("                <div style=\"font-size:12px;font-weight:700;color:#0f172a;margin-bottom:6px;\">Manual Portal Login (Backup):</div>\n");
-        sb.append("                <div style=\"font-size:12px;color:#475569;margin-bottom:3px;\">Portal URL: <a href=\"").append(escapeHtml(manualLoginUrl)).append("\" style=\"color:#2563eb;text-decoration:none;\">").append(escapeHtml(manualLoginUrl)).append("</a></div>\n");
-        sb.append("                <div style=\"font-size:12px;color:#475569;margin-bottom:3px;\">Login Email: <strong>").append(escapeHtml(email)).append("</strong></div>\n");
-        if (plainPassword != null && !plainPassword.trim().isEmpty()) {
-            sb.append("                <div style=\"font-size:12px;color:#475569;\">Temporary Password: <code style=\"background:#e2e8f0;padding:2px 6px;border-radius:4px;font-weight:bold;color:#0f172a;\">").append(escapeHtml(plainPassword)).append("</code></div>\n");
+        List<String> names = new ArrayList<>();
+        if (data != null && data.get("names") instanceof List<?> rawNames) {
+            for (Object item : rawNames) {
+                if (item != null && !String.valueOf(item).trim().isEmpty()) {
+                    names.add(String.valueOf(item).trim());
+                }
+            }
         }
-        sb.append("              </div>\n");
-        sb.append("              <p style=\"font-size:13px;line-height:1.6;color:#64748b;margin:0;padding-top:16px;border-top:1px solid #e2e8f0;\">\n");
-        sb.append("                Need assistance or have questions? Simply reply directly to this email or reach our dedicated corporate secretarial specialists at <a href=\"mailto:info@smartcosec.com\" style=\"color:#2563eb;text-decoration:none;\">info@smartcosec.com</a>.\n");
-        sb.append("              </p>\n");
-        sb.append("            </td>\n");
-        sb.append("          </tr>\n");
-        sb.append("          <tr>\n");
-        sb.append("            <td style=\"background:#f8fafc;padding:24px 36px;border-top:1px solid #e2e8f0;font-size:11px;color:#94a3b8;line-height:1.6;\">\n");
-        sb.append("              <div style=\"font-weight:700;color:#475569;margin-bottom:3px;font-size:12px;\">Globalisor Corporate Services</div>\n");
-        sb.append("              <div>ACRA Registered Filing Agent · Singapore Company Law & Corporate Governance</div>\n");
-        sb.append("              <div style=\"margin-top:10px;padding-top:8px;border-top:1px dashed #e2e8f0;color:#94a3b8;font-size:10.5px;\">\n");
-        sb.append("                Powered by <strong style=\"color:#64748b;\">SmartCoSec</strong> · Intelligent Corporate Secretarial Platform\n");
-        sb.append("              </div>\n");
-        sb.append("              <div style=\"margin-top:6px;\">&copy; ").append(Calendar.getInstance().get(Calendar.YEAR)).append(" Globalisor. All rights reserved.</div>\n");
-        sb.append("            </td>\n");
-        sb.append("          </tr>\n");
-        sb.append("        </table>\n");
-        sb.append("      </td>\n");
-        sb.append("    </tr>\n");
-        sb.append("  </table>\n");
-        sb.append("</body>\n");
-        sb.append("</html>\n");
+        if (names.isEmpty() && data != null) {
+            if (data.get("companyName") != null && !String.valueOf(data.get("companyName")).trim().isEmpty()) {
+                names.add(String.valueOf(data.get("companyName")).trim());
+            }
+            if (data.get("alternativeCompanyName1") != null && !String.valueOf(data.get("alternativeCompanyName1")).trim().isEmpty()) {
+                names.add(String.valueOf(data.get("alternativeCompanyName1")).trim());
+            }
+            if (data.get("alternativeCompanyName2") != null && !String.valueOf(data.get("alternativeCompanyName2")).trim().isEmpty()) {
+                names.add(String.valueOf(data.get("alternativeCompanyName2")).trim());
+            }
+        }
+        String name1 = !names.isEmpty() ? names.get(0) : companyName;
+        String name2 = names.size() > 1 ? names.get(1) : "";
+        String name3 = names.size() > 2 ? names.get(2) : "";
 
+        Map<?, ?> nameChecks = (data != null && data.get("nameChecks") instanceof Map<?, ?> m) ? m : Collections.emptyMap();
+        boolean name1Avail = resolveNameAvailability(nameChecks, 0, name1, true);
+        boolean name2Avail = resolveNameAvailability(nameChecks, 1, name2, false);
+        boolean name3Avail = resolveNameAvailability(nameChecks, 2, name3, false);
+
+        int localDirs = parseIntSafe(data != null ? data.get("localDirectors") : null, 1);
+        int foreignDirs = parseIntSafe(data != null ? data.get("foreignDirectors") : null, 0);
+        int indShs = parseIntSafe(data != null ? data.get("individualShareholders") : null, 1);
+        int corpShs = parseIntSafe(data != null ? data.get("corporateShareholders") : null, 0);
+        int numberOfOfficers = Math.max(1, localDirs + foreignDirs + indShs);
+        boolean hasCorporateShareholder = corpShs > 0;
+
+        try {
+            org.springframework.core.io.ClassPathResource res =
+                    new org.springframework.core.io.ClassPathResource("templates/secure-link-email.html");
+            String tpl = new String(res.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+            tpl = applyIfElseBlock(tpl, "name_1_available", name1Avail);
+            tpl = applyIfElseBlock(tpl, "name_2_available", name2Avail);
+            tpl = applyIfElseBlock(tpl, "name_3_available", name3Avail);
+            tpl = applyIfBlock(tpl, "corporate_shareholder", hasCorporateShareholder);
+
+            if (name2.isEmpty()) {
+                tpl = tpl.replaceAll("(?s)<tr>\\s*<td[^>]*>2</td>.*?</tr>", "");
+            }
+            if (name3.isEmpty()) {
+                tpl = tpl.replaceAll("(?s)<tr>\\s*<td[^>]*>3</td>.*?</tr>", "");
+            }
+
+            tpl = tpl.replace("{{approved_name}}", escapeHtml(companyName))
+                     .replace("{{contact_name}}", escapeHtml(clientName))
+                     .replace("{{reference_number}}", escapeHtml(applicationRef))
+                     .replace("{{name_1}}", escapeHtml(name1))
+                     .replace("{{name_2}}", escapeHtml(name2))
+                     .replace("{{name_3}}", escapeHtml(name3))
+                     .replace("{{support_email}}", escapeHtml(supportEmail))
+                     .replace("{{secure_link}}", escapeHtml(magicUploadUrl))
+                     .replace("{{link_expiry}}", escapeHtml(linkExpiryStr))
+                     .replace("{{number_of_officers}}", String.valueOf(numberOfOfficers));
+            return tpl;
+        } catch (Exception ex) {
+            logger.warn("Could not load templates/secure-link-email.html, using minimal fallback: {}", ex.getMessage());
+            return "<p>Dear " + escapeHtml(clientName) + ",</p>"
+                    + "<p>Please submit your KYC documents for <strong>" + escapeHtml(companyName) + "</strong> (" + escapeHtml(applicationRef) + "):</p>"
+                    + "<p><a href=\"" + escapeHtml(magicUploadUrl) + "\">Submit KYC information and documents</a></p>";
+        }
+    }
+
+    private boolean resolveNameAvailability(Map<?, ?> nameChecks, int idx, String name, boolean defaultVal) {
+        if (nameChecks == null || nameChecks.isEmpty()) return defaultVal;
+        Object entry = nameChecks.get("names[" + idx + "]");
+        if (entry == null && name != null && !name.isEmpty()) entry = nameChecks.get(name);
+        if (entry instanceof Map<?, ?> em && em.get("status") != null) {
+            return "available".equalsIgnoreCase(String.valueOf(em.get("status")));
+        }
+        return defaultVal;
+    }
+
+    private int parseIntSafe(Object val, int fallback) {
+        if (val == null) return fallback;
+        try {
+            return Integer.parseInt(String.valueOf(val).trim());
+        } catch (Exception e) {
+            return fallback;
+        }
+    }
+
+    private String applyIfElseBlock(String tpl, String flag, boolean cond) {
+        String pattern = "(?s)<!--\\s*IF\\s+" + java.util.regex.Pattern.quote(flag) + "\\s*-->(.*?)<!--\\s*ELSE\\s*-->(.*?)<!--\\s*END\\s+IF\\s*-->";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(pattern).matcher(tpl);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(cond ? m.group(1) : m.group(2)));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private String applyIfBlock(String tpl, String flag, boolean cond) {
+        String pattern = "(?s)<!--\\s*IF\\s+" + java.util.regex.Pattern.quote(flag) + "\\s*-->(.*?)<!--\\s*END\\s+IF\\s*-->";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(pattern).matcher(tpl);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(cond ? m.group(1) : ""));
+        }
+        m.appendTail(sb);
         return sb.toString();
     }
 
