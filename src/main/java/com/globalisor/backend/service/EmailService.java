@@ -243,7 +243,8 @@ public class EmailService {
         paymentDetailsText.append("Payment Details (").append(provider).append("):\n");
 
         if (!configuredPaymentUrl.isEmpty()) {
-            paymentDetailsHtml.append("<div><strong>Payment Link:</strong> <a href=\"").append(configuredPaymentUrl).append("\" style=\"color:#2563eb;word-break:break-all;\">").append(configuredPaymentUrl).append("</a></div>");
+            String htmlPaymentUrl = escapeHtml(configuredPaymentUrl);
+            paymentDetailsHtml.append("<div><strong>Payment Link:</strong> <a href=\"").append(htmlPaymentUrl).append("\" style=\"color:#2563eb;word-break:break-all;\">").append(htmlPaymentUrl).append("</a></div>");
             paymentDetailsText.append(" - Payment Link: ").append(configuredPaymentUrl).append("\n");
         }
         if (!payNowUen.isEmpty()) {
@@ -289,8 +290,8 @@ public class EmailService {
                 + paymentDetailsHtml
                 + notesBlock
                 + "<p style=\"margin:24px 0;\">"
-                + "<a href=\"" + directPayUrl + "\" style=\"display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;\">" + ctaLabel + "</a>"
-                + (!configuredPaymentUrl.isEmpty() ? " &nbsp; <a href=\"" + billingUrl + "\" style=\"display:inline-block;background:#f1f5f9;color:#0f172a;text-decoration:none;font-weight:600;padding:12px 18px;border-radius:8px;\">View in Client Portal</a>" : "")
+                + "<a href=\"" + escapeHtml(directPayUrl) + "\" style=\"display:inline-block;background:#2563eb;color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;\">" + ctaLabel + "</a>"
+                + (!configuredPaymentUrl.isEmpty() ? " &nbsp; <a href=\"" + escapeHtml(billingUrl) + "\" style=\"display:inline-block;background:#f1f5f9;color:#0f172a;text-decoration:none;font-weight:600;padding:12px 18px;border-radius:8px;\">View in Client Portal</a>" : "")
                 + "</p>"
                 + "<p style=\"font-size:12px;color:#64748b;\">Invoice Ref: " + (invoiceId != null ? invoiceId : safeRef) + "</p>"
                 + "</div></div>";
