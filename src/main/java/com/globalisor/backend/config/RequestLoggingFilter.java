@@ -1,5 +1,7 @@
 package com.globalisor.backend.config;
 
+import com.globalisor.backend.model.TenantConfig;
+import com.globalisor.backend.repository.TenantConfigRepository;
 import com.globalisor.backend.security.UserDetailsImpl;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -7,6 +9,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.security.core.Authentication;
@@ -28,6 +31,9 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(RequestLoggingFilter.class);
     private static final Pattern BASE64_DATA_PATTERN = Pattern.compile("data:[a-zA-Z0-9/+-]+;base64,[a-zA-Z0-9+/=]+");
     private static final Pattern EMAIL_LOGIN_PATTERN = Pattern.compile("(?i)\"(?:email|username|login|id)\"\\s*:\\s*\"([^\"]+)\"");
+
+    @Autowired(required = false)
+    private TenantConfigRepository tenantConfigRepository;
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
@@ -164,6 +170,32 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
                     return new UserLogInfo("Anonymous (Login: " + attemptedLogin + ")", "LOGIN_ATTEMPT");
                 }
             }
+        }
+
+        // Check API Key (X-API-Key header)
+        String apiKey = request.getHeader("X-API-Key");
+        if (apiKey != null && !apiKey.trim().isEmpty()) {
+            String trimmedKey = apiKey.trim();
+            String maskedKey = trimmedKey.length() > 12
+                    ? trimmedKey.substring(0, 8) + "..." + trimmedKey.substring(trimmedKey.length() - 4)
+                    : "***";
+            if (tenantConfigRepository != null) {
+                try {
+                    java.util.Optional<TenantConfig> tcOpt = tenantConfigRepository.findByApiKey(trimmedKey);
+                    if (tcOpt.isPresent()) {
+                        TenantConfig tc = tcOpt.get();
+                        String brand = tc.getTenantName() != null && !tc.getTenantName().isEmpty() ? tc.getTenantName() : tc.getTenantId();
+                        return new UserLogInfo("API Client: " + brand + " (Tenant: " + tc.getTenantId() + ", Key: " + maskedKey + ")", "API_KEY");
+                    }
+                } catch (Exception ignored) {}
+            }
+            return new UserLogInfo("Unrecognized API Key (" + maskedKey + ")", "INVALID_API_KEY");
+        }
+
+        // Check X-Tenant-ID if provided on public requests
+        String tenantHeader = request.getHeader("X-Tenant-ID");
+        if (tenantHeader != null && !tenantHeader.trim().isEmpty()) {
+            return new UserLogInfo("Public Client (Tenant: " + tenantHeader.trim().toLowerCase() + ")", "PUBLIC_TENANT");
         }
 
         return new UserLogInfo("Anonymous/Unauthenticated", "UNAUTHENTICATED");

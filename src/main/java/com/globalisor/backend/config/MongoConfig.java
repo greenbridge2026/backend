@@ -60,7 +60,9 @@ public class MongoConfig {
     @Bean
     public MappingMongoConverter mappingMongoConverter(MongoClient mongoClient, MongoMappingContext context) {
         DbRefResolver dbRefResolver = new DefaultDbRefResolver(new SimpleMongoClientDatabaseFactory(mongoClient, databaseName));
-        return new MappingMongoConverter(dbRefResolver, context);
+        MappingMongoConverter converter = new MappingMongoConverter(dbRefResolver, context);
+        converter.setMapKeyDotReplacement("__DOT__");
+        return converter;
     }
 
     @Bean

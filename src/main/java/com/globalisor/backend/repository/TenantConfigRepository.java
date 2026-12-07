@@ -11,5 +11,7 @@ public interface TenantConfigRepository extends MongoRepository<TenantConfig, St
 
     Optional<TenantConfig> findByTenantId(String tenantId);
 
+    Optional<TenantConfig> findByApiKey(String apiKey);
+
     boolean existsByTenantId(String tenantId);
 }

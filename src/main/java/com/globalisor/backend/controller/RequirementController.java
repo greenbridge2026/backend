@@ -7,7 +7,9 @@ import com.globalisor.backend.model.Compliance;
 import com.globalisor.backend.model.Onboarding;
 import com.globalisor.backend.model.Invoice;
 import com.globalisor.backend.model.ClientDocument;
+import com.globalisor.backend.model.TenantConfig;
 import com.globalisor.backend.repository.RequirementRepository;
+import com.globalisor.backend.repository.TenantConfigRepository;
 import com.globalisor.backend.repository.UserRepository;
 import com.globalisor.backend.repository.KycRepository;
 import com.globalisor.backend.repository.ComplianceRepository;
@@ -67,6 +69,9 @@ public class RequirementController {
 
     @Autowired(required = false)
     com.globalisor.backend.repository.AcraEntityRepository acraEntityRepository;
+
+    @Autowired(required = false)
+    TenantConfigRepository tenantConfigRepository;
 
     @org.springframework.beans.factory.annotation.Value("${onemap.api.token:}")
     private String oneMapApiToken;
@@ -416,6 +421,22 @@ public class RequirementController {
             resolvedTenantId = tenantIdHeader.trim().toLowerCase();
         } else if (data != null && data.containsKey("tenantId") && data.get("tenantId") != null) {
             resolvedTenantId = data.get("tenantId").toString().trim().toLowerCase();
+        }
+
+        if (apiKeyHeader != null && !apiKeyHeader.trim().isEmpty() && tenantConfigRepository != null) {
+            var tcOpt = tenantConfigRepository.findByApiKey(apiKeyHeader.trim());
+            if (tcOpt.isPresent()) {
+                TenantConfig tc = tcOpt.get();
+                if (tenantIdHeader == null || tenantIdHeader.trim().isEmpty()) {
+                    resolvedTenantId = tc.getTenantId();
+                }
+                if (data != null) {
+                    data.put("apiClientTenant", tc.getTenantId());
+                    data.put("apiKeyValid", true);
+                }
+            } else if (data != null) {
+                data.put("apiKeyValid", false);
+            }
         }
 
         if (data != null) {
