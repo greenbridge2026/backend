@@ -367,11 +367,17 @@ public class AmlScreeningService {
 
         // 1. Screen Applicant / User
         String applicantName = extractString(root, "fullName", "name", "clientName", "contactPerson");
-        if (applicantName.isEmpty() && root.containsKey("contact") && root.get("contact") instanceof Map) {
+        String applicantPassportName = extractString(root, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName");
+        if (root.containsKey("contact") && root.get("contact") instanceof Map) {
             Map<?, ?> contact = (Map<?, ?>) root.get("contact");
-            String fName = contact.get("firstName") != null ? contact.get("firstName").toString() : "";
-            String lName = contact.get("lastName") != null ? contact.get("lastName").toString() : "";
-            applicantName = (fName + " " + lName).trim();
+            if (applicantName.isEmpty()) {
+                String fName = contact.get("firstName") != null ? contact.get("firstName").toString() : "";
+                String lName = contact.get("lastName") != null ? contact.get("lastName").toString() : "";
+                applicantName = (fName + " " + lName).trim();
+            }
+            if (applicantPassportName.isEmpty()) {
+                applicantPassportName = cleanNameString(extractMapString(contact, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName"));
+            }
         }
         if (applicantName.isEmpty() && (data.containsKey("clientFirstName") || data.containsKey("clientLastName"))) {
             String fName = data.get("clientFirstName") != null ? data.get("clientFirstName").toString() : "";
@@ -387,72 +393,86 @@ public class AmlScreeningService {
             applicantName = "Applicant";
         }
 
-        String applicantId = extractString(root, "idNum", "passport", "idNumber", "nric");
+        String applicantId = extractString(root, "idNum", "passport", "passportNumber", "idNumber", "nric");
         String applicantNat = extractString(root, "nationality", "nation");
-        if (!applicantName.isEmpty()) {
-            AmlScreeningResult res = screenPerson(applicantName, applicantId, applicantNat, null);
-            Map<String, Object> partyMap = new HashMap<>();
-            partyMap.put("role", "Applicant");
-            partyMap.put("name", applicantName);
-            partyMap.put("idNumber", applicantId);
-            partyMap.put("nationality", applicantNat);
-            partyMap.put("screeningResult", res);
-            partyResults.add(partyMap);
-            screenedKeys.add((applicantName.toLowerCase() + "_" + applicantId.toLowerCase()).trim());
+        screenAndAddParty(partyResults, screenedKeys, "Applicant", applicantName, applicantId, applicantNat, null, null, null);
+        if (!applicantPassportName.isEmpty() && !applicantPassportName.equalsIgnoreCase(applicantName)) {
+            screenAndAddParty(partyResults, screenedKeys, "Applicant (Passport Name)", applicantPassportName, applicantId, applicantNat, null, null, null);
         }
 
-        // 2. Screen Proposed Directors
-        Object directorsObj = root.get("directors") != null ? root.get("directors") : root.get("officers");
+        // 2. Screen Proposed Directors (prefer directorKycRecords, fall back to directors / officers)
+        Object directorsObj = firstNonEmptyList(root.get("directorKycRecords"), root.get("directors"), root.get("officers"));
         if (directorsObj instanceof List) {
             int dIndex = 1;
             for (Object dObj : (List<?>) directorsObj) {
                 if (dObj instanceof Map) {
                     Map<?, ?> d = (Map<?, ?>) dObj;
-                    String dName = cleanNameString(d.get("name") != null ? d.get("name").toString() : "");
+                    String dName = cleanNameString(extractMapString(d, "fullName", "name", "companyName"));
+                    if (dName.isEmpty()) {
+                        dName = cleanNameString((extractMapString(d, "firstName") + " " + extractMapString(d, "lastName")).trim());
+                    }
                     if (dName.isEmpty()) dName = "Director #" + dIndex;
-                    String dId = d.get("idNumber") != null ? d.get("idNumber").toString() : (d.get("nric") != null ? d.get("nric").toString() : (d.get("idNum") != null ? d.get("idNum").toString() : ""));
-                    String dNat = d.get("nationality") != null ? d.get("nationality").toString() : "";
-                    String dDob = d.get("dob") != null ? d.get("dob").toString() : "";
-                    String key = (dName.toLowerCase() + "_" + dId.toLowerCase()).trim();
-                    if (!dName.isEmpty() && screenedKeys.add(key)) {
-                        AmlScreeningResult res = screenPerson(dName, dId, dNat, dDob);
-                        Map<String, Object> partyMap = new HashMap<>();
-                        partyMap.put("role", "Director #" + dIndex);
-                        partyMap.put("name", dName);
-                        partyMap.put("idNumber", dId);
-                        partyMap.put("nationality", dNat);
-                        partyMap.put("dob", dDob);
-                        partyMap.put("isNominee", Boolean.TRUE.equals(d.get("isNominee")));
-                        partyMap.put("screeningResult", res);
-                        partyResults.add(partyMap);
+                    String dPassportName = cleanNameString(extractMapString(d, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName"));
+                    String dId = extractMapString(d, "idNumber", "passport", "passportNumber", "nric", "idNum");
+                    String dNat = extractMapString(d, "nationality", "nation");
+                    String dDob = extractMapString(d, "dob", "dateOfBirth");
+                    Boolean isNominee = Boolean.TRUE.equals(d.get("isNominee"));
+                    screenAndAddParty(partyResults, screenedKeys, "Director #" + dIndex, dName, dId, dNat, dDob, isNominee, null);
+                    if (!dPassportName.isEmpty() && !dPassportName.equalsIgnoreCase(dName)) {
+                        screenAndAddParty(partyResults, screenedKeys, "Director #" + dIndex + " (Passport Name)", dPassportName, dId, dNat, dDob, isNominee, null);
                     }
                     dIndex++;
                 }
             }
         }
 
-        // 3. Screen Proposed Shareholders
-        Object shareholdersObj = root.get("shareholders") != null ? root.get("shareholders") : root.get("members");
+        // 3. Screen Proposed Shareholders (prefer shareholderKycRecords, fall back to shareholders / members)
+        Object shareholdersObj = firstNonEmptyList(root.get("shareholderKycRecords"), root.get("shareholders"), root.get("members"));
         if (shareholdersObj instanceof List) {
             int sIndex = 1;
             for (Object sObj : (List<?>) shareholdersObj) {
                 if (sObj instanceof Map) {
                     Map<?, ?> s = (Map<?, ?>) sObj;
-                    String sName = cleanNameString(s.get("name") != null ? s.get("name").toString() : "");
+                    String sName = cleanNameString(extractMapString(s, "fullName", "name", "companyName"));
+                    if (sName.isEmpty()) {
+                        sName = cleanNameString((extractMapString(s, "firstName") + " " + extractMapString(s, "lastName")).trim());
+                    }
                     if (sName.isEmpty()) sName = "Shareholder #" + sIndex;
-                    String sId = s.get("idNumber") != null ? s.get("idNumber").toString() : (s.get("nric") != null ? s.get("nric").toString() : (s.get("idNum") != null ? s.get("idNum").toString() : ""));
-                    String sNat = s.get("nationality") != null ? s.get("nationality").toString() : "";
-                    String key = (sName.toLowerCase() + "_" + sId.toLowerCase()).trim();
-                    if (!sName.isEmpty() && screenedKeys.add(key)) {
-                        AmlScreeningResult res = screenPerson(sName, sId, sNat, null);
-                        Map<String, Object> partyMap = new HashMap<>();
-                        partyMap.put("role", "Shareholder #" + sIndex);
-                        partyMap.put("name", sName);
-                        partyMap.put("idNumber", sId);
-                        partyMap.put("nationality", sNat);
-                        partyMap.put("type", s.get("type"));
-                        partyMap.put("screeningResult", res);
-                        partyResults.add(partyMap);
+                    String sPassportName = cleanNameString(extractMapString(s, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName"));
+                    String sId = extractMapString(s, "idNumber", "passport", "passportNumber", "nric", "idNum", "registrationNumber", "uen");
+                    String sNat = extractMapString(s, "nationality", "nation", "countryOfIncorporation");
+                    String sDob = extractMapString(s, "dob", "dateOfBirth");
+                    Object sType = s.get("type") != null ? s.get("type") : s.get("slotType");
+                    screenAndAddParty(partyResults, screenedKeys, "Shareholder #" + sIndex, sName, sId, sNat, sDob, null, sType);
+                    if (!sPassportName.isEmpty() && !sPassportName.equalsIgnoreCase(sName)) {
+                        screenAndAddParty(partyResults, screenedKeys, "Shareholder #" + sIndex + " (Passport Name)", sPassportName, sId, sNat, sDob, null, sType);
+                    }
+                    // Also screen nested Authorised Reps and UBOs on corporate shareholders
+                    if (s.get("authorizedReps") instanceof List<?> reps) {
+                        for (Object rObj : reps) {
+                            if (rObj instanceof Map<?, ?> r) {
+                                String rName = cleanNameString(extractMapString(r, "fullName", "name"));
+                                String rPass = cleanNameString(extractMapString(r, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName"));
+                                String rId = extractMapString(r, "idNumber", "passport", "passportNumber", "nric", "idNum");
+                                String rNat = extractMapString(r, "nationality", "nation");
+                                String rDob = extractMapString(r, "dob", "dateOfBirth");
+                                if (!rName.isEmpty()) screenAndAddParty(partyResults, screenedKeys, "Authorised Rep (" + sName + ")", rName, rId, rNat, rDob, null, null);
+                                if (!rPass.isEmpty() && !rPass.equalsIgnoreCase(rName)) screenAndAddParty(partyResults, screenedKeys, "Authorised Rep (" + sName + ", Passport Name)", rPass, rId, rNat, rDob, null, null);
+                            }
+                        }
+                    }
+                    if (s.get("ubos") instanceof List<?> sUbos) {
+                        for (Object uObj : sUbos) {
+                            if (uObj instanceof Map<?, ?> u) {
+                                String uName = cleanNameString(extractMapString(u, "fullName", "name"));
+                                String uPass = cleanNameString(extractMapString(u, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName"));
+                                String uId = extractMapString(u, "idNumber", "passport", "passportNumber", "nric", "idNum");
+                                String uNat = extractMapString(u, "nationality", "nation");
+                                String uDob = extractMapString(u, "dob", "dateOfBirth");
+                                if (!uName.isEmpty()) screenAndAddParty(partyResults, screenedKeys, "UBO (" + sName + ")", uName, uId, uNat, uDob, null, null);
+                                if (!uPass.isEmpty() && !uPass.equalsIgnoreCase(uName)) screenAndAddParty(partyResults, screenedKeys, "UBO (" + sName + ", Passport Name)", uPass, uId, uNat, uDob, null, null);
+                            }
+                        }
                     }
                     sIndex++;
                 }
@@ -460,26 +480,22 @@ public class AmlScreeningService {
         }
 
         // 4. Screen Ultimate Beneficial Owners (UBOs)
-        Object ubosObj = root.get("ubos") != null ? root.get("ubos") : root.get("controllers");
+        Object ubosObj = firstNonEmptyList(root.get("ubos"), root.get("controllers"), root.get("additionalControllers"));
         if (ubosObj instanceof List) {
             int uIndex = 1;
             for (Object uObj : (List<?>) ubosObj) {
                 if (uObj instanceof Map) {
                     Map<?, ?> u = (Map<?, ?>) uObj;
-                    String uName = cleanNameString(u.get("name") != null ? u.get("name").toString() : "");
+                    Map<?, ?> person = u.get("personRecord") instanceof Map<?, ?> pr ? pr : u;
+                    String uName = cleanNameString(extractMapString(person, "fullName", "name"));
                     if (uName.isEmpty()) uName = "UBO #" + uIndex;
-                    String uId = u.get("idNumber") != null ? u.get("idNumber").toString() : (u.get("idNum") != null ? u.get("idNum").toString() : "");
-                    String uNat = u.get("nationality") != null ? u.get("nationality").toString() : "";
-                    String key = (uName.toLowerCase() + "_" + uId.toLowerCase()).trim();
-                    if (!uName.isEmpty() && screenedKeys.add(key)) {
-                        AmlScreeningResult res = screenPerson(uName, uId, uNat, null);
-                        Map<String, Object> partyMap = new HashMap<>();
-                        partyMap.put("role", "UBO #" + uIndex);
-                        partyMap.put("name", uName);
-                        partyMap.put("idNumber", uId);
-                        partyMap.put("nationality", uNat);
-                        partyMap.put("screeningResult", res);
-                        partyResults.add(partyMap);
+                    String uPass = cleanNameString(extractMapString(person, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName"));
+                    String uId = extractMapString(person, "idNumber", "passport", "passportNumber", "nric", "idNum");
+                    String uNat = extractMapString(person, "nationality", "nation");
+                    String uDob = extractMapString(person, "dob", "dateOfBirth");
+                    screenAndAddParty(partyResults, screenedKeys, "UBO #" + uIndex, uName, uId, uNat, uDob, null, null);
+                    if (!uPass.isEmpty() && !uPass.equalsIgnoreCase(uName)) {
+                        screenAndAddParty(partyResults, screenedKeys, "UBO #" + uIndex + " (Passport Name)", uPass, uId, uNat, uDob, null, null);
                     }
                     uIndex++;
                 }
@@ -527,6 +543,45 @@ public class AmlScreeningService {
         report.put("timestamp", new Date());
 
         return report;
+    }
+
+    private Object firstNonEmptyList(Object... candidates) {
+        for (Object c : candidates) {
+            if (c instanceof List<?> l && !l.isEmpty()) return l;
+        }
+        return null;
+    }
+
+    private String extractMapString(Map<?, ?> map, String... keys) {
+        if (map == null) return "";
+        for (String k : keys) {
+            Object v = map.get(k);
+            if (v != null) {
+                String s = v.toString().trim();
+                if (!s.isEmpty()) return s;
+            }
+        }
+        return "";
+    }
+
+    private void screenAndAddParty(List<Map<String, Object>> partyResults, Set<String> screenedKeys,
+                                   String role, String name, String idNumber, String nationality,
+                                   String dob, Boolean isNominee, Object type) {
+        if (name == null || name.isEmpty()) return;
+        String safeId = idNumber != null ? idNumber : "";
+        String key = (name.toLowerCase() + "_" + safeId.toLowerCase()).trim();
+        if (!screenedKeys.add(key)) return;
+        AmlScreeningResult res = screenPerson(name, safeId, nationality, dob);
+        Map<String, Object> partyMap = new HashMap<>();
+        partyMap.put("role", role);
+        partyMap.put("name", name);
+        partyMap.put("idNumber", safeId);
+        partyMap.put("nationality", nationality != null ? nationality : "");
+        if (dob != null && !dob.isEmpty()) partyMap.put("dob", dob);
+        if (isNominee != null) partyMap.put("isNominee", isNominee);
+        if (type != null) partyMap.put("type", type);
+        partyMap.put("screeningResult", res);
+        partyResults.add(partyMap);
     }
 
     private String extractString(Map<String, Object> map, String... keys) {

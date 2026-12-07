@@ -808,6 +808,63 @@ public class AdminController {
         return Optional.empty();
     }
 
+    private boolean isEmptyCollectionOrValue(Object val) {
+        if (val == null) return true;
+        if (val instanceof List<?> l) return l.isEmpty();
+        if (val instanceof Map<?, ?> m) return m.isEmpty();
+        if (val instanceof String s) return s.trim().isEmpty();
+        return false;
+    }
+
+    private void enrichDataFromOnboarding(Map<String, Object> targetData, Onboarding ob) {
+        if (targetData == null || ob == null) return;
+        Map<String, Onboarding.OnboardingStep> dyn = ob.getDynamicSteps();
+        if (dyn != null && dyn.get("kyc_v2") != null && dyn.get("kyc_v2").getData() != null) {
+            Map<String, Object> kycData = dyn.get("kyc_v2").getData();
+            String[] keys = {
+                    "directorKycRecords", "shareholderKycRecords", "directors", "shareholders",
+                    "shareCapital", "fye", "fyeMonth", "fyeDay", "controllers",
+                    "additionalControllers", "hasNomineeShareholders", "nomineeShareholderEntries",
+                    "kycSubmissionRef", "kycSubmittedAt", "currency", "ordinaryShares",
+                    "ordinarySharePrice", "preferenceShares", "preferenceSharePrice", "shareClass"
+            };
+            for (String k : keys) {
+                if (isEmptyCollectionOrValue(targetData.get(k)) && !isEmptyCollectionOrValue(kycData.get(k))) {
+                    targetData.put(k, kycData.get(k));
+                }
+            }
+        }
+        if (isEmptyCollectionOrValue(targetData.get("directorKycRecords"))
+                && ob.getStep2DirectorDetails() != null
+                && ob.getStep2DirectorDetails().getData() != null
+                && !isEmptyCollectionOrValue(ob.getStep2DirectorDetails().getData().get("list"))) {
+            targetData.put("directorKycRecords", ob.getStep2DirectorDetails().getData().get("list"));
+        }
+        if (isEmptyCollectionOrValue(targetData.get("shareholderKycRecords"))) {
+            List<Object> mergedSh = new java.util.ArrayList<>();
+            if (ob.getStep3IndividualShareholder() != null && ob.getStep3IndividualShareholder().getData() != null
+                    && ob.getStep3IndividualShareholder().getData().get("list") instanceof List<?> indList) {
+                mergedSh.addAll(indList);
+            }
+            if (ob.getStep4CorporateShareholder() != null && ob.getStep4CorporateShareholder().getData() != null
+                    && ob.getStep4CorporateShareholder().getData().get("list") instanceof List<?> corpList) {
+                mergedSh.addAll(corpList);
+            }
+            if (!mergedSh.isEmpty()) {
+                targetData.put("shareholderKycRecords", mergedSh);
+            }
+        }
+        if (isEmptyCollectionOrValue(targetData.get("shareCapital"))
+                && dyn != null && dyn.get("share_capital") != null && dyn.get("share_capital").getData() != null) {
+            targetData.put("shareCapital", dyn.get("share_capital").getData());
+        }
+        if (isEmptyCollectionOrValue(targetData.get("fye"))
+                && ob.getStep7FinalDeclaration() != null && ob.getStep7FinalDeclaration().getData() != null
+                && !isEmptyCollectionOrValue(ob.getStep7FinalDeclaration().getData().get("fye"))) {
+            targetData.put("fye", ob.getStep7FinalDeclaration().getData().get("fye"));
+        }
+    }
+
     private void normalizeSsicData(Map<String, Object> data) {
         if (data == null) return;
         if (data.containsKey("activities") && data.get("activities") instanceof Map) {
@@ -907,6 +964,10 @@ public class AdminController {
             res.put("createdAt", req.getCreatedAt());
             res.put("updatedAt", req.getUpdatedAt());
             Map<String, Object> reqData = req.getData() != null ? new HashMap<>(req.getData()) : new HashMap<>();
+            if (req.getUserId() != null && onboardingRepository != null) {
+                onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(req.getUserId())
+                        .ifPresent(ob -> enrichDataFromOnboarding(reqData, ob));
+            }
             normalizeSsicData(reqData);
             normalizeNamesData(reqData);
             res.put("data", reqData);
@@ -955,6 +1016,7 @@ public class AdminController {
             
             Map<String, Object> synData = new HashMap<>();
             synData.put("journeyType", ob.getJourneyType());
+            enrichDataFromOnboarding(synData, ob);
             res.put("data", synData);
 
             if (ob.getClientId() != null) {
