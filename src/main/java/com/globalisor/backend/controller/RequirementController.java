@@ -73,6 +73,9 @@ public class RequirementController {
     @Autowired(required = false)
     TenantConfigRepository tenantConfigRepository;
 
+    @Autowired(required = false)
+    com.globalisor.backend.security.ApiKeyValidator apiKeyValidator;
+
     @org.springframework.beans.factory.annotation.Value("${onemap.api.token:}")
     private String oneMapApiToken;
 
@@ -414,6 +417,11 @@ public class RequirementController {
             @RequestHeader(value = "X-Tenant-ID", required = false) String tenantIdHeader,
             @RequestHeader(value = "X-API-Key", required = false) String apiKeyHeader,
             @RequestBody Map<String, Object> data) {
+        if (apiKeyValidator != null) {
+            ResponseEntity<?> authError = apiKeyValidator.validateApiKeyOrJwt(apiKeyHeader, tenantIdHeader);
+            if (authError != null) return authError;
+        }
+
         // 0. Resolve Tenant Identity from standard HTTP Headers (fallback to payload or
         // default 'globalisor')
         String resolvedTenantId = "globalisor";

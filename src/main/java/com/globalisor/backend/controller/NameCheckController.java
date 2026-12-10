@@ -19,6 +19,9 @@ public class NameCheckController {
     @Autowired
     private AcraEntityRepository acraEntityRepository;
 
+    @Autowired(required = false)
+    private com.globalisor.backend.security.ApiKeyValidator apiKeyValidator;
+
     // Reserved or restricted government / statutory words in Singapore
     private static final Set<String> RESTRICTED_WORDS = new HashSet<>(Arrays.asList(
             "singapore", "government", "parliament", "police", "judiciary", "president",
@@ -29,7 +32,14 @@ public class NameCheckController {
     private static final String[] PREFIXES = {"SG", "Asia", "Pacific", "United", "Premier", "Elite", "Apex"};
 
     @PostMapping
-    public ResponseEntity<?> checkName(@RequestBody Map<String, String> body) {
+    public ResponseEntity<?> checkName(
+            @RequestHeader(value = "X-Tenant-ID", required = false) String tenantIdHeader,
+            @RequestHeader(value = "X-API-Key", required = false) String apiKeyHeader,
+            @RequestBody Map<String, String> body) {
+        if (apiKeyValidator != null) {
+            ResponseEntity<?> authError = apiKeyValidator.validateApiKeyOrJwt(apiKeyHeader, tenantIdHeader);
+            if (authError != null) return authError;
+        }
         String name = body.getOrDefault("name", "").trim();
 
         Map<String, Object> response = new HashMap<>();

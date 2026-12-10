@@ -28,9 +28,17 @@ public class WebSecurityConfig {
     @Autowired
     private AuthEntryPointJwt unauthorizedHandler;
 
+    @Autowired
+    private ApiKeyValidator apiKeyValidator;
+
     @Bean
     public AuthTokenFilter authenticationJwtTokenFilter() {
         return new AuthTokenFilter();
+    }
+
+    @Bean
+    public ApiFirewallFilter apiFirewallFilter() {
+        return new ApiFirewallFilter(apiKeyValidator);
     }
 
     @Bean
@@ -111,6 +119,7 @@ public class WebSecurityConfig {
         http.authenticationProvider(authenticationProvider());
 
         http.addFilterBefore(authenticationJwtTokenFilter(), UsernamePasswordAuthenticationFilter.class);
+        http.addFilterAfter(apiFirewallFilter(), AuthTokenFilter.class);
 
         return http.build();
     }
