@@ -25,6 +25,9 @@ public class TaskService {
     @Autowired(required = false)
     private OnboardingRepository onboardingRepository;
 
+    @Autowired(required = false)
+    private com.globalisor.backend.repository.RequirementRepository requirementRepository;
+
     @Autowired
     private NotificationService notificationService;
 
@@ -780,11 +783,51 @@ public class TaskService {
             } catch (Exception ignored) {}
         }
 
-        // 2. Collect entities from Users
+        // 2. Collect entities from Requirements / Applications
+        if (requirementRepository != null) {
+            try {
+                requirementRepository.findAll().forEach(r -> {
+                    Map<String, Object> d = r.getData();
+                    if (d == null) return;
+                    Object rawCo = d.get("companyName");
+                    if (rawCo == null) rawCo = d.get("proposedCompanyName");
+                    if (rawCo == null && d.get("names") instanceof List<?> nl && !nl.isEmpty()) rawCo = nl.get(0);
+                    String compName = rawCo != null ? String.valueOf(rawCo).trim() : "";
+                    if (!compName.isEmpty() && !"N/A".equalsIgnoreCase(compName)) {
+                        String key = compName.toUpperCase();
+                        if (!entityMap.containsKey(key)) {
+                            String cName = "";
+                            String cEmail = "";
+                            if (d.get("contact") instanceof Map<?, ?> c) {
+                                String fn = c.get("firstName") != null ? String.valueOf(c.get("firstName")).trim() : "";
+                                String ln = c.get("lastName") != null ? String.valueOf(c.get("lastName")).trim() : "";
+                                cName = (fn + " " + ln).trim();
+                                cEmail = c.get("email") != null ? String.valueOf(c.get("email")).trim() : "";
+                            }
+                            Map<String, Object> item = new HashMap<>();
+                            item.put("companyId", r.getId() != null ? "COMP-" + r.getId() : "COMP-101");
+                            item.put("companyName", compName);
+                            item.put("clientId", r.getUserId() != null ? r.getUserId() : (r.getId() != null ? r.getId() : "C-1001"));
+                            item.put("clientName", !cName.isEmpty() ? cName : "Client User");
+                            item.put("clientEmail", !cEmail.isEmpty() ? cEmail : "client@globalisor.com");
+                            entityMap.put(key, item);
+                        }
+                    }
+                });
+            } catch (Exception ignored) {}
+        }
+
+        // 3. Collect entities from Users
         if (userRepository != null) {
             try {
                 userRepository.findAll().forEach(u -> {
+                    String name = ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim();
                     String compName = u.getCompanyName();
+                    boolean isClientUser = u.getRole() != null
+                            && ("USER".equalsIgnoreCase(u.getRole()) || "CLIENT".equalsIgnoreCase(u.getRole()));
+                    if ((compName == null || compName.trim().isEmpty() || "N/A".equalsIgnoreCase(compName.trim())) && isClientUser && !name.isEmpty()) {
+                        compName = name;
+                    }
                     if (compName != null && !compName.trim().isEmpty() && !"N/A".equalsIgnoreCase(compName.trim())) {
                         String key = compName.trim().toUpperCase();
                         if (!entityMap.containsKey(key)) {
@@ -792,7 +835,6 @@ public class TaskService {
                             item.put("companyId", "COMP-" + (u.getId() != null ? u.getId() : "101"));
                             item.put("companyName", compName.trim());
                             item.put("clientId", u.getId() != null ? u.getId() : "C-1001");
-                            String name = ((u.getFirstName() != null ? u.getFirstName() : "") + " " + (u.getLastName() != null ? u.getLastName() : "")).trim();
                             item.put("clientName", !name.isEmpty() ? name : "Client User");
                             item.put("clientEmail", u.getEmail() != null ? u.getEmail() : "client@globalisor.com");
                             entityMap.put(key, item);
@@ -802,11 +844,13 @@ public class TaskService {
             } catch (Exception ignored) {}
         }
 
-        // 3. Collect entities from existing tasks
+        // 4. Collect entities from existing tasks
         try {
             taskRepository.findAll().forEach(t -> {
                 String compName = t.getCompanyName();
-                if (compName != null && !compName.trim().isEmpty() && !"N/A".equalsIgnoreCase(compName.trim())) {
+                if (compName != null && !compName.trim().isEmpty()
+                        && !"N/A".equalsIgnoreCase(compName.trim())
+                        && !"INTERNAL OPERATIONS".equalsIgnoreCase(compName.trim())) {
                     String key = compName.trim().toUpperCase();
                     if (!entityMap.containsKey(key)) {
                         Map<String, Object> item = new HashMap<>();
