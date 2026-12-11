@@ -109,7 +109,13 @@ public class DocumentDraftingController {
 
         List<DraftDocument> generated = new ArrayList<>();
 
-        // 1. Form 45 — Consent to Act as a Director (per director)
+        String secondDirName = directors.size() > 1
+                ? str(directors.get(1), "fullName", str(directors.get(1), "name", ""))
+                : "";
+        Map<String, Object> firstShGlobal = !shareholders.isEmpty() ? shareholders.get(0) : Collections.emptyMap();
+        String sh1NameGlobal = str(firstShGlobal, "fullName", str(firstShGlobal, "companyName", str(firstShGlobal, "name", firstDirName)));
+
+        // 1. Form 45 — Consent to Act as a Director (per director: Standard / ND / EP holder)
         for (int i = 0; i < directors.size(); i++) {
             Map<String, Object> dir = directors.get(i);
             String dName = str(dir, "fullName", str(dir, "name", "Director " + (i + 1)));
@@ -117,243 +123,240 @@ public class DocumentDraftingController {
             String dId = str(dir, "idNumber", str(dir, "idNum", str(dir, "nric", "")));
             String dNat = str(dir, "nationality", str(dir, "nation", ""));
             String dPhone = str(dir, "mobile", str(dir, "phone", str(dir, "phoneRaw", "")));
+            String dIdType = str(dir, "idType", str(dir, "passType", "")).toLowerCase();
             boolean isNom = Boolean.TRUE.equals(dir.get("isNominee")) || "globalisor".equalsIgnoreCase(str(dir, "source", ""));
+            boolean isEp = !isNom && (dIdType.contains("ep") || dIdType.contains("employment pass"));
+
+            String form45Template = isNom
+                    ? "templates/1b.Form 45 -Consent to Act as a Director - ND.docx"
+                    : (isEp ? "templates/1c.Form 45 -Consent to Act as a Director- EP holder.docx"
+                            : "templates/1a.Form 45 -Consent to Act as a Director.docx");
 
             Map<String, String> r = new LinkedHashMap<>();
-            r.put("*** PTE. LTD.", companyName);
-            r.put("*** Pte.. Ltd.", dName.isEmpty() ? companyName : dName);
-            r.put("*** Pte. Ltd.", dName.isEmpty() ? companyName : dName);
+            r.put("Name of Company  :", "Name of Company  : " + companyName);
+            r.put("Name of Company :", "Name of Company : " + companyName);
+            r.put("Name of Company:", "Name of Company: " + companyName);
+            r.put("Company No  :", "Company No  : Pending Incorporation");
+            r.put("Company No            :", "Company No            : Pending Incorporation");
+            r.put("Company No:", "Company No: Pending Incorporation");
+            r.put("Director Declaration Form XXX PTE. LTD.", "Director Declaration Form " + companyName);
+            r.put("Director Declaration Form  PTE. LTD.", "Director Declaration Form " + companyName);
             r.put("XXX PTE. LTD.", companyName);
-            r.put("2020202020", "Pending Incorporation");
-            r.put("Tangaturu Subramanian Annapoorana", dName);
-            r.put("234 #02-494, Compassvale Walk, Sengkang, Singapore 540234", dAddr);
-            r.put("S8061258C", dId);
-            r.put("INDIAN", dNat);
-            r.put("+65 81753514", dPhone);
+            r.put("name of director", dName);
+            r.put("Name of director", dName);
+            r.put("name of nominator", sh1NameGlobal);
+            r.put("NRIC NO: ……………………………………….", "NRIC NO: " + dId);
+            r.put("Residential Address:", "Residential Address: " + dAddr);
+            r.put("Contact Address:", "Contact Address: " + regAddress);
+            r.put("*NRIC No / Passport No", "*NRIC No / Passport No: " + dId);
             r.put("Date:", "Date: " + today);
-            if (!isNom) {
-                r.put("√  I am a Nominee Director and my nominator is", "☐  I am a Nominee Director and my nominator is");
-                r.put("I am not holding this directorship in any nominee capacity", "√  I am not holding this directorship in any nominee capacity");
-            }
 
             generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_45",
                     "1. Form 45 — Consent to Act as Director (" + dName + ")",
-                    dName, "Director", createdBy,
-                    "templates/1.Form 45 -Consent to Act as a Director (revised).docx",
+                    dName, isNom ? "Nominee Director" : "Director", createdBy,
+                    form45Template,
                     "Form_45_" + safeFile(dName) + ".docx", r, true));
         }
 
-        // 2. Form 24 — Return of Allotment of Shares
+        // 2. Constitution
         Map<String, Object> firstSh = !shareholders.isEmpty() ? shareholders.get(0) : Collections.emptyMap();
         String sh1Name = str(firstSh, "fullName", str(firstSh, "companyName", str(firstSh, "name", firstDirName)));
         String sh1Addr = str(firstSh, "residentialAddress", str(firstSh, "registeredAddress", str(firstSh, "addr", regAddress)));
         String sh1Id = str(firstSh, "idNumber", str(firstSh, "uen", str(firstSh, "idNum", firstDirId)));
-        String sh1Nat = str(firstSh, "nationality", str(firstSh, "countryOfIncorporation", "Singapore"));
-        Map<String, String> r24 = new LinkedHashMap<>();
-        r24.put("*** PTE. LTD.", companyName);
-        r24.put("*** Pte. Ltd.", companyName);
-        r24.put("5,000", ordShares);
-        r24.put("SGD 5,000", currency + " " + ordAmt);
-        r24.put("SGD", currency);
-        r24.put("BETTAMAX PTE. LTD.", sh1Name);
-        r24.put("10 Anson Road , #16-04, International Plaza,Singapore 079903", sh1Addr);
-        r24.put("202519745Z", sh1Id);
-        r24.put("Singapore", sh1Nat);
-        r24.put("#16-04 International Plaza, 10 Anson Road, Singapore – 079903.", regAddress);
-        r24.put("<Director Name>", firstDirName);
-        r24.put("Dated:", "Dated: " + today);
-        generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_24",
-                "2. Form 24 — Return of Allotment of Shares",
-                firstDirName, "Director", createdBy,
-                "templates/2.Form 24- share holder details (not mandatory).docx",
-                "Form_24_" + safeFile(companyName) + ".docx", r24, false));
+        Map<String, String> rConst = new LinkedHashMap<>();
+        rConst.put("CONSTITUTION OF  Company name", "CONSTITUTION OF  " + companyName);
+        rConst.put("CONSTITUTION OF Company name", "CONSTITUTION OF " + companyName);
+        rConst.put("The name of the company is   .", "The name of the company is " + companyName + ".");
+        rConst.put("The name of the company is .", "The name of the company is " + companyName + ".");
+        rConst.put("The registered office of the company is situated  at   .", "The registered office of the company is situated at " + regAddress + ".");
+        rConst.put("The registered office of the company is situated at .", "The registered office of the company is situated at " + regAddress + ".");
+        rConst.put("The share capital of the company is   .", "The share capital of the company is " + currency + " " + ordAmt + " divided into " + ordShares + " ordinary shares.");
+        rConst.put("The share capital of the company is .", "The share capital of the company is " + currency + " " + ordAmt + " divided into " + ordShares + " ordinary shares.");
+        rConst.put("[name(s)]", sh1Name);
+        rConst.put("[name]", sh1Name);
+        rConst.put("[address(es)]", sh1Addr);
+        rConst.put("[address]", sh1Addr);
+        rConst.put("[date]", today);
+        generated.add(createFromDocxTemplate(req, appRef, companyName, "CONSTITUTION",
+                "2. Constitution",
+                sh1Name, "Shareholder", createdBy,
+                "templates/Constitution.docx",
+                "Constitution_" + safeFile(companyName) + ".docx", rConst, false));
 
-        // 3. Form 44 — Notice of Situation of Registered Office
-        Map<String, String> r44 = new LinkedHashMap<>();
-        r44.put("*** PTE. LTD.", companyName);
-        r44.put("<UEN>", "Pending Incorporation");
-        r44.put("#16-04, International Plaza, 10 Anson Road, Singapore – 079903.", regAddress);
-        r44.put("<Director Name>", firstDirName);
-        r44.put("Dated this:", "Dated this: " + today);
-        generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_44",
-                "3. Form 44 — Registered Office Address",
-                firstDirName, "Director", createdBy,
-                "templates/3.Form 44-Registered Office address (not mandatory).docx",
-                "Form_44_" + safeFile(companyName) + ".docx", r44, false));
-
-        // 4a / 4b + 5 + ND Agreement depending on Nominee Director
+        // 3. Nominee Director Letters, Register, Agreement, Indemnity & Power of Attorney
         if (hasNomineeDir) {
-            Map<String, String> r4a = new LinkedHashMap<>();
-            r4a.put("<Nominee Director Name>", firstDirName);
-            r4a.put("<Address >", regAddress);
-            r4a.put("<Company Name >", companyName);
-            r4a.put("<Company Name>", companyName);
-            r4a.put("Nominee Director Name", firstDirName);
-            r4a.put("Nominator Name", sh1Name);
+            Map<String, String> rNdLet = new LinkedHashMap<>();
+            rNdLet.put("Name of director", firstDirName);
+            rNdLet.put("Res  address of director", firstDirAddr);
+            rNdLet.put("Res address of director", firstDirAddr);
+            rNdLet.put("Name of company", companyName);
+            rNdLet.put("Reg ofc address of company", regAddress);
+            rNdLet.put("Identification no:______", "Identification no: " + firstDirId);
+            rNdLet.put("Full Name:", "Full Name: " + sh1Name);
+            rNdLet.put("Residential Address:", "Residential Address: " + sh1Addr);
+            rNdLet.put("Passport:", "Passport: " + sh1Id);
+            rNdLet.put("Email:", "Email: " + firstDirEmail);
+            rNdLet.put("Phone No:", "Phone No: " + firstDirPhone);
+            rNdLet.put("Date:", "Date: " + today);
             generated.add(createFromDocxTemplate(req, appRef, companyName, "NOMINEE_DIRECTOR_LETTER",
-                    "4a. Nominee Director Letter",
+                    "3a. Nominee Director Letter (ND)",
                     firstDirName, "Nominee Director", createdBy,
-                    "templates/4a.Nominee Director Letter (revised).docx",
-                    "Nominee_Director_Letter_" + safeFile(companyName) + ".docx", r4a, false));
+                    "templates/Nominee Director Letter (director is ND).docx",
+                    "Nominee_Director_Letter_" + safeFile(companyName) + ".docx", rNdLet, false));
 
-            Map<String, String> r5 = new LinkedHashMap<>();
-            r5.put("*** PTE. LTD.", companyName);
-            r5.put("BANZOTA PTE. LTD.", companyName);
-            r5.put("Director name", firstDirName);
-            generated.add(createFromDocxTemplate(req, appRef, companyName, "LETTER_OF_INDEMNITY",
-                    "5. Indemnity for Nominee Director",
-                    firstDirName, "Director / Client", createdBy,
-                    "templates/5.Indemnity for Director-if we have ND.docx",
-                    "Indemnity_Nominee_Director_" + safeFile(companyName) + ".docx", r5, false));
+            Map<String, String> rRegNd = new LinkedHashMap<>();
+            rRegNd.put("Name of Nominee director", firstDirName);
+            rRegNd.put("Name of director", firstDirName);
+            rRegNd.put("Full Name:", "Full Name: " + sh1Name);
+            rRegNd.put("Residential Address:", "Residential Address: " + sh1Addr);
+            rRegNd.put("Passport:", "Passport: " + sh1Id);
+            rRegNd.put("Email:", "Email: " + firstDirEmail);
+            rRegNd.put("Phone No:", "Phone No: " + firstDirPhone);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "REGISTER_NOMINEE_DIRECTOR",
+                    "3b. Register of Nominee Director",
+                    firstDirName, "Nominee Director", createdBy,
+                    "templates/Register of Nominee Director.docx",
+                    "Register_Nominee_Director_" + safeFile(companyName) + ".docx", rRegNd, false));
 
             Map<String, String> rNdAgr = new LinkedHashMap<>();
-            rNdAgr.put("STAR ENERGY GLOBAL PTE. LTD.", companyName);
-            rNdAgr.put("Dear Piyush", "Dear " + firstDirName);
-            rNdAgr.put("Date", "Date: " + today);
+            rNdAgr.put("made on _____________", "made on " + today);
+            rNdAgr.put("Name of company", companyName);
+            rNdAgr.put("name of company", companyName);
+            rNdAgr.put("reg ofc address of company", regAddress);
+            rNdAgr.put("Name of director", firstDirName);
             generated.add(createFromDocxTemplate(req, appRef, companyName, "NOMINEE_DIRECTOR_AGREEMENT",
-                    "Nominee Director Agreement",
+                    "4. Nominee Director Agreement",
                     firstDirName, "Director / Client", createdBy,
-                    "templates/Star Energy Global - Nominee Director Agreement - changes highlighted.docx",
+                    "templates/Nominee Director Agreement.docx",
                     "Nominee_Director_Agreement_" + safeFile(companyName) + ".docx", rNdAgr, false));
+
+            Map<String, String> rInd = new LinkedHashMap<>();
+            rInd.put("Date: ______________", "Date: " + today);
+            rInd.put("NAME OF THE COMPANY", companyName);
+            rInd.put("Name of company", companyName);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "LETTER_OF_INDEMNITY",
+                    "5. Letter of Indemnity for ND",
+                    firstDirName, "Director / Client", createdBy,
+                    "templates/Letter of Indemnity for ND.docx",
+                    "Letter_of_Indemnity_" + safeFile(companyName) + ".docx", rInd, false));
         } else {
-            Map<String, String> r4b = new LinkedHashMap<>();
-            r4b.put("<Company Name>", companyName);
-            r4b.put("<Company address>", regAddress);
-            r4b.put("<Director Name >", firstDirName);
-            generated.add(createFromDocxTemplate(req, appRef, companyName, "REGISTER_NOMINEE_DIRECTOR",
-                    "4b. Register of Nominee Director (No ND)",
+            Map<String, String> rNonNd = new LinkedHashMap<>();
+            rNonNd.put("Name of  the Local  director", firstDirName);
+            rNonNd.put("Name of the Local director", firstDirName);
+            rNonNd.put("address of  the Local  director", firstDirAddr);
+            rNonNd.put("address of the Local director", firstDirAddr);
+            rNonNd.put("Name of company", companyName);
+            rNonNd.put("Reg istered office  address of company", regAddress);
+            rNonNd.put("Registered office address of company", regAddress);
+            rNonNd.put("Identification no:______", "Identification no: " + firstDirId);
+            rNonNd.put("Date:", "Date: " + today);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "NOMINEE_DIRECTOR_LETTER",
+                    "3a. Nominee Director Letter (Non-ND)",
                     firstDirName, "Director", createdBy,
-                    "templates/4b.Register of Nominee Director-No Nominee Director.docx",
-                    "Register_Nominee_Director_" + safeFile(companyName) + ".docx", r4b, false));
+                    "templates/Nominee Director Letter (director is NOT ND).docx",
+                    "Director_Declaration_Non_ND_" + safeFile(companyName) + ".docx", rNonNd, false));
+
+            Map<String, String> rNoNdReg = new LinkedHashMap<>();
+            rNoNdReg.put("Name of director", firstDirName);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "REGISTER_NOMINEE_DIRECTOR",
+                    "3b. Register of Nominee Director (No ND)",
+                    firstDirName, "Director", createdBy,
+                    "templates/Register of Nominee Director - No ND.docx",
+                    "Register_Nominee_Director_No_ND_" + safeFile(companyName) + ".docx", rNoNdReg, false));
         }
 
-        // 6. Certificate of Corporate Representative (per Corporate Shareholder)
-        for (Map<String, Object> sh : shareholders) {
-            if ("corporate".equalsIgnoreCase(str(sh, "type", ""))) {
-                String corpName = str(sh, "companyName", str(sh, "name", "Corporate Shareholder"));
-                String corpUen = str(sh, "uen", str(sh, "idNum", str(sh, "regNum", "")));
-                String repName = str(sh, "repName", str(sh, "representativeName", firstDirName));
-                Map<String, String> r6 = new LinkedHashMap<>();
-                r6.put("BETTAMAX PTE. LTD.", corpName);
-                r6.put("202519745Z", corpUen);
-                r6.put("NAME OF HOLDING COMPANY", corpName);
-                r6.put("NAME OF REPRESENTATIVE", repName);
-                r6.put("NAME OF SINGAPORE COMPANY", companyName);
-                r6.put("Dated this:", "Dated this: " + today);
-                generated.add(createFromDocxTemplate(req, appRef, companyName, "CORP_REP_CERT",
-                        "6. Certificate of Corporate Representative (" + corpName + ")",
-                        corpName, "Corporate Shareholder", createdBy,
-                        "templates/6.Certificate of Corporate Representative-corparate share holder revised).docx",
-                        "Corp_Rep_Cert_" + safeFile(corpName) + ".docx", r6, false));
-            }
-        }
+        // Power of Attorney
+        Map<String, String> rPoa = new LinkedHashMap<>();
+        rPoa.put("Name of company", companyName);
+        rPoa.put("Name of director", firstDirName);
+        rPoa.put("Date:", "Date: " + today);
+        rPoa.put("Date: __________________________", "Date: " + today);
+        generated.add(createFromDocxTemplate(req, appRef, companyName, "POWER_OF_ATTORNEY",
+                "6. Power of Attorney",
+                firstDirName, "Director / Shareholder", createdBy,
+                "templates/Power of attorney.docx",
+                "Power_of_Attorney_" + safeFile(companyName) + ".docx", rPoa, false));
 
         // 7. Consent to Act as DPO
         Map<String, String> r7 = new LinkedHashMap<>();
         r7.put("NAME OF DPO", firstDirName);
+        r7.put("NAME OF  DPO", firstDirName);
         r7.put("<Number>", firstDirId);
         r7.put("<Address>", firstDirAddr);
-        r7.put("SG COMPANY NAME Pte. Ltd.", companyName);
-        r7.put("<UEN>", "Pending Incorporation");
-        r7.put("<Effective Date>", "Date of Incorporation");
-        r7.put("<Email Address>", firstDirEmail);
-        r7.put("<Contact Number>", firstDirPhone);
         r7.put("<Director name >", firstDirName);
-        r7.put("Date :<add the date >", "Date : " + today);
+        r7.put("Email:", "Email: " + firstDirEmail);
+        r7.put("Date :", "Date : " + today);
         generated.add(createFromDocxTemplate(req, appRef, companyName, "DPO_CONSENT",
                 "7. Consent to Act as DPO",
                 firstDirName, "DPO / Director", createdBy,
-                "templates/7.Consent to Act as DPO (not required).docx",
+                "templates/Consent to Act as DPO.docx",
                 "Consent_DPO_" + safeFile(companyName) + ".docx", r7, false));
 
         // 8. First Board Meeting Resolution
         Map<String, String> r8 = new LinkedHashMap<>();
-        r8.put("<Director Name >", firstDirName);
-        r8.put("<Director Name>", firstDirName);
-        r8.put("Secretary Name", "Piyush Kumar Chaplot");
-        r8.put("BETTAMAX PTE. LTD.", sh1Name);
-        r8.put("5,000", ordShares);
-        r8.put("#16-04 International Plaza, 10 Anson Road, Singapore – 079903.", regAddress);
-        r8.put("<DD Month>", fyeDayMonth);
-        r8.put("<date>", fyeDate);
-        r8.put("<Name>", firstDirName);
-        r8.put("United States Dollars (USD)", currency);
+        r8.put("Name of company", companyName);
+        r8.put("Name of director", firstDirName);
+        r8.put("Id of director", firstDirId);
+        r8.put("Name of share holder", sh1Name);
+        r8.put("No of Shares", ordShares);
+        r8.put("Name of Director 1", firstDirName);
+        r8.put("Name of Director 2", secondDirName);
+        r8.put("RESOLVED THAT the registered office of the Company be at .", "RESOLVED THAT the registered office of the Company be at " + regAddress + ".");
+        r8.put("Financial Year End of the Company be fixed as  in each year", "Financial Year End of the Company be fixed as " + fyeDayMonth + " in each year");
         r8.put("Date:", "Date: " + today);
         generated.add(createFromDocxTemplate(req, appRef, companyName, "DIRECTORS_RESOLUTION",
                 "8. First Board Meeting Resolution",
                 firstDirName, "Board of Directors", createdBy,
-                "templates/8.First Board Meeting Resolution.docx",
+                "templates/DRIW First Board Meeting.docx",
                 "First_Board_Resolution_" + safeFile(companyName) + ".docx", r8, false));
 
-        // 9 / 9b. RONS (per Shareholder) & 10 / 10b. RORC (per >=25% Shareholder)
+        // 9. RONS Notice (No) & 10. RORC Notice (Yes) per Shareholder
         for (int i = 0; i < shareholders.size(); i++) {
             Map<String, Object> sh = shareholders.get(i);
-            boolean isCorp = "corporate".equalsIgnoreCase(str(sh, "type", ""));
             String sName = str(sh, "fullName", str(sh, "companyName", str(sh, "name", "Shareholder " + (i + 1))));
             String sAddr = str(sh, "residentialAddress", str(sh, "registeredAddress", str(sh, "addr", regAddress)));
             String sId = str(sh, "idNumber", str(sh, "uen", str(sh, "idNum", "")));
             String sNat = str(sh, "nationality", str(sh, "countryOfIncorporation", "Singapore"));
             String sDob = str(sh, "dateOfBirth", str(sh, "dob", ""));
 
-            if (isCorp) {
-                Map<String, String> r9 = new LinkedHashMap<>();
-                r9.put("*** PTE. LTD.", companyName);
-                r9.put("#16-04, International Plaza,", regAddress);
-                r9.put("<Corporate Share holder Name >", sName);
-                r9.put("Date:", "Date: " + today);
-                generated.add(createFromDocxTemplate(req, appRef, companyName, "RONS_CORPORATE",
-                        "9. RONS Declaration — " + sName,
-                        sName, "Corporate Shareholder", createdBy,
-                        "templates/9.RONS-Corporate.docx",
-                        "RONS_Corporate_" + safeFile(sName) + ".docx", r9, false));
+            Map<String, String> rRons = new LinkedHashMap<>();
+            rRons.put("Name of company", companyName);
+            rRons.put("name of company", companyName);
+            rRons.put("Registered  office  address of company", regAddress);
+            rRons.put("Registered office address of company", regAddress);
+            rRons.put("Name of shareholder", sName);
+            rRons.put("Date:", "Date: " + today);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "RONS_NOTICE",
+                    "9. RONS Notice — " + sName,
+                    sName, "Shareholder", createdBy,
+                    "templates/RONS notice (no).docx",
+                    "RONS_Notice_" + safeFile(sName) + ".docx", rRons, false));
 
-                Map<String, String> r10 = new LinkedHashMap<>();
-                r10.put("<Corporare Share holder -company Name>", sName);
-                r10.put("*** PTE. LTD.", companyName);
-                r10.put("Date of notice:", "Date of notice: " + today);
-                generated.add(createFromDocxTemplate(req, appRef, companyName, "RORC_CORPORATE",
-                        "10. RORC Notice — " + sName,
-                        sName, "Corporate Controller", createdBy,
-                        "templates/10.RORC-Corporate.docx",
-                        "RORC_Corporate_" + safeFile(sName) + ".docx", r10, false));
-            } else {
-                Map<String, String> r9b = new LinkedHashMap<>();
-                r9b.put("*** PTE. LTD.", companyName);
-                r9b.put("<address>", sAddr);
-                r9b.put("<Individual Name >", sName);
-                r9b.put("Date:", "Date: " + today);
-                generated.add(createFromDocxTemplate(req, appRef, companyName, "RONS_INDIVIDUAL",
-                        "9b. RONS Declaration — " + sName,
-                        sName, "Individual Shareholder", createdBy,
-                        "templates/9b.RONS - Individual.docx",
-                        "RONS_Individual_" + safeFile(sName) + ".docx", r9b, false));
-
-                Map<String, String> r10b = new LinkedHashMap<>();
-                r10b.put("<Share holder Name >", sName);
-                r10b.put("*** PTE. LTD.", companyName);
-                r10b.put("***  PTE. LTD.", companyName);
-                r10b.put("JAIN SUMIT", sName);
-                r10b.put("193 MEYER ROAD #10-08 SINGAPORE 437981.", sAddr);
-                r10b.put("Indian", sNat);
-                r10b.put("M4223968W", sId);
-                r10b.put("02/02/1974", sDob);
-                r10b.put("Date of notice:", "Date of notice: " + today);
-                generated.add(createFromDocxTemplate(req, appRef, companyName, "RORC_INDIVIDUAL",
-                        "10b. RORC Notice — " + sName,
-                        sName, "Individual Controller", createdBy,
-                        "templates/10b.RORC -Individual.docx",
-                        "RORC_Individual_" + safeFile(sName) + ".docx", r10b, false));
-            }
+            Map<String, String> rRorc = new LinkedHashMap<>();
+            rRorc.put("NAME OF COMPANY", companyName);
+            rRorc.put("Date of notice:", "Date of notice: " + today);
+            rRorc.put("Full name:", "Full name: " + sName);
+            rRorc.put("Residential address:", "Residential address: " + sAddr);
+            rRorc.put("Nationality:", "Nationality: " + sNat);
+            rRorc.put("IC/Passport number/FIN:", "IC/Passport number/FIN: " + sId);
+            rRorc.put("Passport:", "Passport: " + sId);
+            rRorc.put("Date of birth:", "Date of birth: " + sDob);
+            rRorc.put("Name of Controller:", "Name of Controller: " + sName);
+            generated.add(createFromDocxTemplate(req, appRef, companyName, "RORC_NOTICE",
+                    "10. RORC Notice — " + sName,
+                    sName, "Controller", createdBy,
+                    "templates/RORC notice (yes).docx",
+                    "RORC_Notice_" + safeFile(sName) + ".docx", rRorc, false));
         }
 
-        // 12. Form 45B — Consent to Act as Secretary (internal records)
+        // 12. Form 45B — Consent to Act as CS (Piyush)
         Map<String, String> r12 = new LinkedHashMap<>();
         r12.put("Name of company:", "Name of company: " + companyName);
-        r12.put("with effect from.", "with effect from " + today + ".");
+        r12.put("Dated this .", "Dated this " + today + ".");
         generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_45B",
-                "12. Form 45B — Consent to Act as Secretary",
+                "12. Form 45B — Consent to Act as CS (Piyush)",
                 "Piyush Kumar Chaplot", "Company Secretary", createdBy,
-                "templates/12-Form 45B_Piyush-internal records.docx",
+                "templates/Form 45B - Consent to Act as CS (Piyush).docx",
                 "Form_45B_" + safeFile(companyName) + ".docx", r12, false));
 
         List<DraftDocument> saved = draftDocumentRepository.saveAll(generated);
@@ -640,6 +643,24 @@ public class DocumentDraftingController {
             NodeList tNodes = p.getElementsByTagNameNS(W_NS, "t");
             if (tNodes.getLength() == 0) continue;
 
+            // Pass 1: Replace within individual <w:t> runs first to preserve run styling, bold/tabs, and alignment
+            for (int j = 0; j < tNodes.getLength(); j++) {
+                Element tNode = (Element) tNodes.item(j);
+                String tOrig = tNode.getTextContent();
+                if (tOrig == null || tOrig.isEmpty()) continue;
+                String tUpd = tOrig;
+                for (Map.Entry<String, String> e : replacements.entrySet()) {
+                    if (tUpd.contains(e.getKey())) {
+                        tUpd = tUpd.replace(e.getKey(), e.getValue() != null ? e.getValue() : "");
+                    }
+                }
+                if (!tUpd.equals(tOrig)) {
+                    tNode.setAttribute("xml:space", "preserve");
+                    tNode.setTextContent(tUpd);
+                }
+            }
+
+            // Pass 2: Only if a placeholder was split across multiple <w:t> runs, replace on concatenated text
             StringBuilder full = new StringBuilder();
             for (int j = 0; j < tNodes.getLength(); j++) {
                 full.append(tNodes.item(j).getTextContent());
