@@ -164,14 +164,11 @@ public class DocumentDraftingController {
         String sh1Addr = str(firstSh, "residentialAddress", str(firstSh, "registeredAddress", str(firstSh, "addr", regAddress)));
         String sh1Id = str(firstSh, "idNumber", str(firstSh, "uen", str(firstSh, "idNum", firstDirId)));
         Map<String, String> rConst = new LinkedHashMap<>();
-        rConst.put("CONSTITUTION OF  Company name", "CONSTITUTION OF  " + companyName);
-        rConst.put("CONSTITUTION OF Company name", "CONSTITUTION OF " + companyName);
-        rConst.put("The name of the company is   .", "The name of the company is " + companyName + ".");
+        rConst.put("Company name", companyName);
         rConst.put("The name of the company is .", "The name of the company is " + companyName + ".");
-        rConst.put("The registered office of the company is situated  at   .", "The registered office of the company is situated at " + regAddress + ".");
-        rConst.put("The registered office of the company is situated at .", "The registered office of the company is situated at " + regAddress + ".");
-        rConst.put("The share capital of the company is   .", "The share capital of the company is " + currency + " " + ordAmt + " divided into " + ordShares + " ordinary shares.");
+        rConst.put("is situated at .", "is situated at " + regAddress + ".");
         rConst.put("The share capital of the company is .", "The share capital of the company is " + currency + " " + ordAmt + " divided into " + ordShares + " ordinary shares.");
+        rConst.put("Dated this", "Dated this " + today);
         rConst.put("[name(s)]", sh1Name);
         rConst.put("[name]", sh1Name);
         rConst.put("[address(es)]", sh1Addr);
@@ -755,18 +752,29 @@ public class DocumentDraftingController {
 
     private String renderTableHtml(Element tbl) {
         StringBuilder sb = new StringBuilder("<table style=\"width:100%;border-collapse:collapse;margin:12px 0;font-size:12.5px;\">");
-        NodeList rows = tbl.getElementsByTagNameNS(W_NS, "tr");
-        for (int r = 0; r < rows.getLength(); r++) {
-            Element tr = (Element) rows.item(r);
+        NodeList tblChildren = tbl.getChildNodes();
+        for (int r = 0; r < tblChildren.getLength(); r++) {
+            Node rNode = tblChildren.item(r);
+            if (rNode.getNodeType() != Node.ELEMENT_NODE || !"tr".equals(rNode.getLocalName())) continue;
+            Element tr = (Element) rNode;
             sb.append("<tr>");
-            NodeList cells = tr.getElementsByTagNameNS(W_NS, "tc");
-            for (int c = 0; c < cells.getLength(); c++) {
-                Element tc = (Element) cells.item(c);
-                NodeList ps = tc.getElementsByTagNameNS(W_NS, "p");
+            NodeList trChildren = tr.getChildNodes();
+            for (int c = 0; c < trChildren.getLength(); c++) {
+                Node cNode = trChildren.item(c);
+                if (cNode.getNodeType() != Node.ELEMENT_NODE || !"tc".equals(cNode.getLocalName())) continue;
+                Element tc = (Element) cNode;
+                NodeList tcChildren = tc.getChildNodes();
                 StringBuilder cellHtml = new StringBuilder();
-                for (int pi = 0; pi < ps.getLength(); pi++) {
-                    String ph = renderParagraphHtml((Element) ps.item(pi));
-                    if (!ph.isEmpty()) cellHtml.append(ph);
+                for (int pi = 0; pi < tcChildren.getLength(); pi++) {
+                    Node child = tcChildren.item(pi);
+                    if (child.getNodeType() != Node.ELEMENT_NODE) continue;
+                    String local = child.getLocalName();
+                    if ("p".equals(local)) {
+                        String ph = renderParagraphHtml((Element) child);
+                        if (!ph.isEmpty()) cellHtml.append(ph);
+                    } else if ("tbl".equals(local)) {
+                        cellHtml.append(renderTableHtml((Element) child));
+                    }
                 }
                 sb.append("<td style=\"border:1px solid #cbd5e1;padding:6px 8px;vertical-align:top;\">")
                   .append(cellHtml.length() > 0 ? cellHtml : "&nbsp;")
