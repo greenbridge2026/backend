@@ -64,7 +64,7 @@ public class ApiFirewallFilter extends OncePerRequestFilter {
             }
             // Browser <a> / <img> links for viewing/downloading documents cannot attach custom headers
             if ((path.startsWith("/api/documents/") && (path.endsWith("/view") || path.endsWith("/download")))
-                    || path.contains("/draft-documents/") && path.endsWith("/download")
+                    || path.contains("/draft-documents/") && (path.endsWith("/download") || path.endsWith("/download-pdf"))
                     || (path.startsWith("/api/business-intelligence/document/") && path.endsWith("/download"))
                     || (path.startsWith("/api/mailbox/") && path.endsWith("/download"))) {
                 return true;

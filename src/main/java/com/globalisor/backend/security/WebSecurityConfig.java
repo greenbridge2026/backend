@@ -93,6 +93,7 @@ public class WebSecurityConfig {
                         .requestMatchers("/api/compliance", "/api/compliance/**").permitAll()
                         .requestMatchers("/api/compliance-events", "/api/compliance-events/**").permitAll()
                         .requestMatchers("/api/documents", "/api/documents/**").permitAll()
+                        .requestMatchers("/api/draft-documents/*/download", "/api/draft-documents/*/download-pdf").permitAll()
                         .requestMatchers("/api/mailbox/*/download").permitAll()
                         .requestMatchers("/api/notifications", "/api/notifications/**").permitAll()
                         .requestMatchers("/api/messages", "/api/messages/**", "/api/ws/**").permitAll()
