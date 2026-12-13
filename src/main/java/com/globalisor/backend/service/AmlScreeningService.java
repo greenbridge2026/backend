@@ -365,43 +365,7 @@ public class AmlScreeningService {
 
         Set<String> screenedKeys = new HashSet<>();
 
-        // 1. Screen Applicant / User
-        String applicantName = extractString(root, "fullName", "name", "clientName", "contactPerson");
-        String applicantPassportName = extractString(root, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName");
-        if (root.containsKey("contact") && root.get("contact") instanceof Map) {
-            Map<?, ?> contact = (Map<?, ?>) root.get("contact");
-            if (applicantName.isEmpty()) {
-                String fName = contact.get("firstName") != null ? contact.get("firstName").toString() : "";
-                String lName = contact.get("lastName") != null ? contact.get("lastName").toString() : "";
-                applicantName = (fName + " " + lName).trim();
-            }
-            if (applicantPassportName.isEmpty()) {
-                applicantPassportName = cleanNameString(extractMapString(contact, "passportName", "nameOnPassport", "fullNameAsPerPassport", "passportFullName"));
-            }
-        }
-        if (applicantName.isEmpty() && (data.containsKey("clientFirstName") || data.containsKey("clientLastName"))) {
-            String fName = data.get("clientFirstName") != null ? data.get("clientFirstName").toString() : "";
-            String lName = data.get("clientLastName") != null ? data.get("clientLastName").toString() : "";
-            applicantName = (fName + " " + lName).trim();
-        }
-        if (applicantName.isEmpty() && data.containsKey("client")) {
-            applicantName = data.get("client") != null ? data.get("client").toString() : "";
-        }
-
-        applicantName = cleanNameString(applicantName);
-        if (applicantName.isEmpty()) {
-            applicantName = "Applicant";
-        }
-
-        String applicantId = extractString(root, "idNum", "passport", "passportNumber", "idNumber", "nric");
-        String applicantNat = extractString(root, "nationality", "nation");
-        screenAndAddParty(partyResults, screenedKeys, "Applicant", applicantName, applicantId, applicantNat, null, null, null);
-        screenOtherNames(root, partyResults, screenedKeys, "Applicant", applicantName, applicantId, applicantNat, null, null, null);
-        if (root.get("contact") instanceof Map<?, ?> contactMap) {
-            screenOtherNames(contactMap, partyResults, screenedKeys, "Applicant", applicantName, applicantId, applicantNat, null, null, null);
-        }
-
-        // 2. Screen Proposed Directors (prefer directorKycRecords, fall back to directors / officers)
+        // 1. Screen Proposed Directors (prefer directorKycRecords, fall back to directors / officers)
         Object directorsObj = firstNonEmptyList(root.get("directorKycRecords"), root.get("directors"), root.get("officers"));
         if (directorsObj instanceof List) {
             int dIndex = 1;
