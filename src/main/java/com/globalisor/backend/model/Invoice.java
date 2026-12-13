@@ -16,7 +16,16 @@ public class Invoice {
     @Id
     private String id;
     @Indexed
+    private String invoiceNumber;
+    @Indexed
+    private String tenantId = "globalisor";
+    @Indexed
     private String clientId;
+    private String clientName;
+    private String clientEmail;
+    private String clientPhone;
+    private String companyName;
+    private String clientType = "EXISTING"; // EXISTING or NEW
     private String onboardingId;
     private String requirementId;
     private String amount;
@@ -29,9 +38,14 @@ public class Invoice {
     private String description;
     private List<InvoiceLineItem> items = new ArrayList<>();
     private String notes;
+    private String paymentProvider;
+    private String paymentLink;
     private String paymentMethod;
     private String paymentReference;
+    private String confirmedBy;
     private Long paidAt;
+    private Long emailSentAt;
+    private Long createdAt;
     private String createdBy;
 
     @Data

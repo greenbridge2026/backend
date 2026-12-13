@@ -9,4 +9,6 @@ import java.util.List;
 @Repository
 public interface InvoiceRepository extends MongoRepository<Invoice, String> {
     List<Invoice> findByClientId(String clientId);
+
+    List<Invoice> findAllByOrderByCreatedAtDesc();
 }

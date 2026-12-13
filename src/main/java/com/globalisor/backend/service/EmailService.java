@@ -1372,6 +1372,77 @@ public class EmailService {
         );
     }
 
+    public boolean sendMailBoxNotificationEmail(
+            String recipientEmail,
+            String clientName,
+            String companyName,
+            String mailRef,
+            String senderName,
+            String mailType,
+            String mailSubject,
+            String receivedDate,
+            String tenantId
+    ) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+            return false;
+        }
+        String safeName = (clientName != null && !clientName.trim().isEmpty()) ? clientName.trim() : "Valued Client";
+        String safeCompany = (companyName != null && !companyName.trim().isEmpty()) ? companyName.trim() : "Your Company";
+        String safeRef = mailRef != null ? mailRef : "";
+        String safeSender = (senderName != null && !senderName.trim().isEmpty()) ? senderName.trim() : "Postal / Courier";
+        String safeType = (mailType != null && !mailType.trim().isEmpty()) ? mailType.trim() : "General";
+        String safeMailSubject = (mailSubject != null && !mailSubject.trim().isEmpty()) ? mailSubject.trim() : "Scanned Physical Mail";
+        String safeDate = (receivedDate != null && !receivedDate.trim().isEmpty()) ? receivedDate.trim() : "";
+
+        String subject = "New Scanned Mail Received (" + safeRef + ") — " + safeCompany;
+        StringBuilder html = new StringBuilder();
+        html.append("<!DOCTYPE html><html><body style='margin:0;padding:24px;background:#f8fafc;font-family:Inter,Arial,sans-serif;color:#0f172a;'>");
+        html.append("<div style='max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;'>");
+        html.append("<div style='background:#0f172a;color:#ffffff;padding:20px 24px;'>");
+        html.append("<div style='font-size:11px;letter-spacing:0.08em;text-transform:uppercase;color:#94a3b8;font-weight:700;'>Digital Mailroom</div>");
+        html.append("<div style='font-size:18px;font-weight:800;margin-top:4px;'>New Physical Mail Scanned</div>");
+        html.append("</div>");
+        html.append("<div style='padding:24px;'>");
+        html.append("<p style='margin:0 0 14px;font-size:14px;'>Dear <strong>").append(escapeHtml(safeName)).append("</strong>,</p>");
+        html.append("<p style='margin:0 0 16px;font-size:14px;color:#334155;'>We have received and scanned a physical mail item at your registered office address for <strong>").append(escapeHtml(safeCompany)).append("</strong>.</p>");
+        html.append("<table style='width:100%;border-collapse:collapse;font-size:13px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;'>");
+        html.append("<tr><td style='padding:10px 14px;color:#64748b;font-weight:600;border-bottom:1px solid #e2e8f0;'>Mail Reference</td><td style='padding:10px 14px;font-weight:700;border-bottom:1px solid #e2e8f0;'>").append(escapeHtml(safeRef)).append("</td></tr>");
+        html.append("<tr><td style='padding:10px 14px;color:#64748b;font-weight:600;border-bottom:1px solid #e2e8f0;'>Sender</td><td style='padding:10px 14px;font-weight:700;border-bottom:1px solid #e2e8f0;'>").append(escapeHtml(safeSender)).append("</td></tr>");
+        html.append("<tr><td style='padding:10px 14px;color:#64748b;font-weight:600;border-bottom:1px solid #e2e8f0;'>Category</td><td style='padding:10px 14px;border-bottom:1px solid #e2e8f0;'>").append(escapeHtml(safeType)).append("</td></tr>");
+        html.append("<tr><td style='padding:10px 14px;color:#64748b;font-weight:600;border-bottom:1px solid #e2e8f0;'>Subject</td><td style='padding:10px 14px;border-bottom:1px solid #e2e8f0;'>").append(escapeHtml(safeMailSubject)).append("</td></tr>");
+        if (!safeDate.isEmpty()) {
+            html.append("<tr><td style='padding:10px 14px;color:#64748b;font-weight:600;'>Received Date</td><td style='padding:10px 14px;'>").append(escapeHtml(safeDate)).append("</td></tr>");
+        }
+        html.append("</table>");
+        html.append("<p style='margin:18px 0 0;font-size:13px;color:#475569;'>Please log in to your Client Portal and open the <strong>Mail Box</strong> tab to view and download the scanned document.</p>");
+        html.append("<p style='margin:16px 0 0;font-size:12px;color:#64748b;'>Kind regards,<br/><strong>The Globalisor Mailroom Team</strong></p>");
+        html.append("</div></div></body></html>");
+
+        String text = "Dear " + safeName + ",\n\n"
+                + "New physical mail has been received and scanned for " + safeCompany + ".\n"
+                + "Reference: " + safeRef + "\n"
+                + "Sender: " + safeSender + "\n"
+                + "Category: " + safeType + "\n"
+                + "Subject: " + safeMailSubject + "\n"
+                + (safeDate.isEmpty() ? "" : "Received Date: " + safeDate + "\n")
+                + "\nLog in to your Client Portal -> Mail Box to view or download the scanned file.\n";
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("mailRef", safeRef);
+        metadata.put("companyName", safeCompany);
+        metadata.put("tenantId", tenantId != null ? tenantId : "globalisor");
+        return dispatchEmail(
+                recipientEmail.trim(),
+                safeName,
+                subject,
+                html.toString(),
+                text,
+                "MAILBOX_NOTIFICATION",
+                safeRef,
+                metadata
+        );
+    }
+
     private String escapeHtml(String input) {
         if (input == null) return "";
         return input.replace("&", "&amp;")
