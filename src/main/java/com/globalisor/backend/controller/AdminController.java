@@ -71,6 +71,9 @@ public class AdminController {
     @Autowired
     EncryptionUtils encryptionUtils;
 
+    @Autowired(required = false)
+    org.springframework.data.mongodb.core.MongoTemplate mongoTemplate;
+
     @Autowired
     OnboardingRepository onboardingRepository;
 
@@ -2645,31 +2648,49 @@ public class AdminController {
 
     @PostMapping("/admin/clients/{id}/reset-password")
     public ResponseEntity<?> resetClientPassword(@PathVariable String id, @RequestBody(required = false) Map<String, String> body) {
-        Optional<User> userOpt = userRepository.findById(id);
-        if (userOpt.isEmpty()) return ResponseEntity.notFound().build();
+        try {
+            Optional<User> userOpt = userRepository.findById(id);
+            if (userOpt.isEmpty()) return ResponseEntity.status(404).body(Map.of("error", "Client user not found: " + id));
 
-        User client = userOpt.get();
-        String rawPassword;
-        if (body != null && body.containsKey("password") && body.get("password") != null && !body.get("password").trim().isEmpty()) {
-            rawPassword = body.get("password").trim();
-        } else {
-            int randomNum = (int) (Math.random() * 9000) + 1000;
-            rawPassword = "Glob-" + randomNum;
+            User client = userOpt.get();
+            String rawPassword;
+            if (body != null && body.containsKey("password") && body.get("password") != null && !body.get("password").trim().isEmpty()) {
+                rawPassword = body.get("password").trim();
+            } else {
+                int randomNum = (int) (Math.random() * 9000) + 1000;
+                rawPassword = "Glob-" + randomNum;
+            }
+
+            String encodedPassword = encoder.encode(rawPassword);
+            String encryptedPlain = encryptionUtils != null ? encryptionUtils.encryptStrong(rawPassword) : rawPassword;
+
+            if (mongoTemplate != null) {
+                org.springframework.data.mongodb.core.query.Query q = new org.springframework.data.mongodb.core.query.Query(
+                        org.springframework.data.mongodb.core.query.Criteria.where("_id").is(id)
+                );
+                org.springframework.data.mongodb.core.query.Update upd = new org.springframework.data.mongodb.core.query.Update()
+                        .set("password", encodedPassword)
+                        .set("plainPassword", encryptedPlain);
+                mongoTemplate.updateFirst(q, upd, User.class);
+            } else {
+                client.setPlainPassword(rawPassword);
+                client.setPassword(encodedPassword);
+                userRepository.save(client);
+            }
+
+            Map<String, Object> response = new HashMap<>();
+            response.put("id", client.getId());
+            response.put("name", ((client.getFirstName() != null ? client.getFirstName() : "") + " " + (client.getLastName() != null ? client.getLastName() : "")).trim());
+            response.put("email", client.getEmail());
+            response.put("password", rawPassword);
+            response.put("companyName", client.getCompanyName());
+            response.put("loginUrl", "/login.html");
+
+            return ResponseEntity.ok(response);
+        } catch (Exception e) {
+            e.printStackTrace();
+            return ResponseEntity.status(500).body(Map.of("error", e.getClass().getSimpleName() + ": " + (e.getMessage() != null ? e.getMessage() : "Unknown error")));
         }
-
-        client.setPlainPassword(rawPassword);
-        client.setPassword(encoder.encode(rawPassword));
-        userRepository.save(client);
-
-        Map<String, Object> response = new HashMap<>();
-        response.put("id", client.getId());
-        response.put("name", client.getFirstName() + " " + client.getLastName());
-        response.put("email", client.getEmail());
-        response.put("password", rawPassword);
-        response.put("companyName", client.getCompanyName());
-        response.put("loginUrl", "/login.html");
-
-        return ResponseEntity.ok(response);
     }
 
     @PutMapping("/admin/clients/{id}")
