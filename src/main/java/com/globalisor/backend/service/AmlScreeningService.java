@@ -20,6 +20,9 @@ public class AmlScreeningService {
     @Autowired
     private AmlWatchlistRepository amlWatchlistRepository;
 
+    @Autowired(required = false)
+    private AdverseMediaSearchService adverseMediaSearchService;
+
     private static final Set<String> STOP_TOKENS = new HashSet<>(Arrays.asList(
             "http", "https", "com", "net", "org", "gov", "edu", "www", "script", "fetch",
             "document", "cookie", "attacker", "alert", "eval", "null", "undefined", "true", "false",
@@ -75,6 +78,11 @@ public class AmlScreeningService {
         private String recommendation;
         @Builder.Default
         private List<MatchDetail> matches = new ArrayList<>();
+        @Builder.Default
+        private List<Map<String, Object>> webResults = new ArrayList<>();
+        private String adverseMediaSummary;
+        @Builder.Default
+        private boolean adverseMediaHit = false;
         private String summary;
         @Builder.Default
         private Date screenedAt = new Date();
@@ -321,6 +329,25 @@ public class AmlScreeningService {
             summary = String.format("AML Screening CLEAN: No sanctions or PEP matches found for '%s'.", rawName);
         }
 
+        List<Map<String, Object>> webResults = new ArrayList<>();
+        String adverseMediaSummary = "";
+        boolean adverseMediaHit = false;
+        if (adverseMediaSearchService != null && adverseMediaSearchService.isConfigured()) {
+            Map<String, Object> webOut = adverseMediaSearchService.searchPersonWithSummary(rawName);
+            if (webOut.get("results") instanceof List<?> rl) {
+                @SuppressWarnings("unchecked")
+                List<Map<String, Object>> cast = (List<Map<String, Object>>) rl;
+                webResults = cast;
+            }
+            if (webOut.get("summary") != null) adverseMediaSummary = String.valueOf(webOut.get("summary"));
+            adverseMediaHit = Boolean.TRUE.equals(webOut.get("adverseHit"));
+        }
+
+        if (adverseMediaHit && "Low".equalsIgnoreCase(riskLevel)) {
+            riskLevel = "High";
+            actionRequired = "ENHANCED_DUE_DILIGENCE";
+        }
+
         return AmlScreeningResult.builder()
                 .matchFound(isMatch)
                 .amlStatus(isMatch ? "flagged" : "clean")
@@ -333,6 +360,9 @@ public class AmlScreeningService {
                 .actionRequired(actionRequired)
                 .recommendation(recommendation)
                 .matches(matches)
+                .webResults(webResults)
+                .adverseMediaSummary(adverseMediaSummary)
+                .adverseMediaHit(adverseMediaHit)
                 .summary(summary)
                 .screenedAt(new Date())
                 .build();
