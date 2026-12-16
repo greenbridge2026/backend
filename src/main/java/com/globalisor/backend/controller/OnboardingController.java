@@ -746,10 +746,19 @@ public class OnboardingController {
                          "- nationality: The nationality\n" +
                          "- gender: 'Male' or 'Female'\n" +
                          "- dateOfBirth: The date of birth in YYYY-MM-DD format\n" +
-                         "- residentialAddress: The address (if visible, otherwise null)\n" +
+                         "- residentialAddress: Return null (do not extract residential address from passport)\n" +
                          "- passportExpiry: The passport expiry date in YYYY-MM-DD format\n" +
                          "- email: Return null\n" +
                          "- mobile: Return null";
+            } else if ("address_proof".equals(docType)) {
+                prompt = "Extract the residential address from this Proof of Residential Address document (bank statement, utility bill, telecom bill, or official letter). Return a JSON object with the following keys:\n" +
+                         "- fullName: The account holder or recipient name if visible (otherwise null)\n" +
+                         "- residentialAddress: The full residential address as shown on the document (without adding any country that is not on the document)\n" +
+                         "- addressStreet: The street, building, city, and state/province portion of the address (excluding postal code and country)\n" +
+                         "- addressUnit: The unit or apartment number if present (otherwise null)\n" +
+                         "- addressPostalCode: The postal, ZIP, or PIN code if present (otherwise null)\n" +
+                         "- addressCountry: The country name if explicitly shown or clearly identifiable from the document (otherwise null)\n" +
+                         "- issuerName: The name of the bank, utility provider, or issuing organization (otherwise null)";
             } else if ("bizfile".equals(docType)) {
                 prompt = "Extract the following details from this Singapore ACRA Bizfile document. Return a JSON object with the following keys:\n" +
                          "- companyName: The name of the company\n" +
