@@ -129,7 +129,7 @@ public class DocumentDraftingController {
         String firstDirId = str(firstDir, "idNumber", str(firstDir, "idNum", str(firstDir, "nric", "")));
         String firstDirAddr = str(firstDir, "residentialAddress", str(firstDir, "addr", str(firstDir, "address", regAddress)));
         String firstDirEmail = str(firstDir, "email", "");
-        String firstDirPhone = str(firstDir, "mobile", str(firstDir, "phone", str(firstDir, "phoneRaw", "")));
+        String firstDirPhone = resolvePhone(firstDir, "");
 
         boolean hasNomineeDir = Boolean.TRUE.equals(data.get("needNomineeDirector"))
                 || Boolean.TRUE.equals(data.get("appointNomineeDirector"))
@@ -217,7 +217,7 @@ public class DocumentDraftingController {
             String dAddr = str(dir, "residentialAddress", str(dir, "addr", str(dir, "address", "")));
             String dId = str(dir, "idNumber", str(dir, "idNum", str(dir, "nric", "")));
             String dNat = str(dir, "nationality", str(dir, "nation", "SINGAPOREAN"));
-            String dPhone = str(dir, "mobile", str(dir, "phone", str(dir, "phoneRaw", "")));
+            String dPhone = resolvePhone(dir, "");
             String dIdType = str(dir, "idType", str(dir, "passType", "")).toLowerCase();
             boolean isNom = Boolean.TRUE.equals(dir.get("isNominee")) || "globalisor".equalsIgnoreCase(str(dir, "source", ""));
             boolean isEp = !isNom && (dIdType.contains("ep") || dIdType.contains("employment pass"));
@@ -259,7 +259,7 @@ public class DocumentDraftingController {
             r.put("Contact No:", "Contact No: " + dPhone);
             r.put("*(ii) the above statements were interpreted to me in", "*(ii) [Struck off — Not Applicable]");
             r.put("☒ I am not holding this directorship in any nominee capacity", isNom ? "☐ I am not holding this directorship in any nominee capacity" : "☒ I am not holding this directorship in any nominee capacity");
-            r.put("☐ I am a Nominee Director and my nominator is __________________", isNom ? ("☒ I am a Nominee Director and my nominator is " + allShNames) : "☐ [Struck off] I am a Nominee Director and my nominator is N/A");
+            r.put("☐ I am a Nominee Director and my nominator is __________________", isNom ? ("☒ I am a Nominee Director and my nominator is " + allShNames) : "☐ I am a Nominee Director and my nominator is __________________");
             r.put("Date:", "Date: " + today);
 
             generated.add(createFromDocxTemplate(req, appRef, companyName, "FORM_45",
@@ -275,10 +275,14 @@ public class DocumentDraftingController {
         String sh1Addr = str(firstSh, "residentialAddress", str(firstSh, "registeredAddress", str(firstSh, "addr", regAddress)));
         String sh1Id = str(firstSh, "idNumber", str(firstSh, "uen", str(firstSh, "idNum", firstDirId)));
         String sh1Email = str(firstSh, "email", firstDirEmail);
-        String sh1Phone = str(firstSh, "mobile", str(firstSh, "phone", firstDirPhone));
+        String sh1Phone = resolvePhone(firstSh, firstDirPhone);
+        String sh1Nat = str(firstSh, "nationality", str(firstSh, "countryOfIncorporation", str(firstSh, "nation", str(firstDir, "nationality", "SINGAPOREAN"))));
+        String sh1Dob = str(firstSh, "dateOfBirth", str(firstSh, "dateOfIncorporation", str(firstSh, "dob", str(firstDir, "dateOfBirth", str(firstDir, "dob", "")))));
+        String sh1Alias = str(firstSh, "alias", "N/A");
         Map<String, String> rConst = new LinkedHashMap<>();
+        rConst.put("CONSTITUTION OF Company nameA PRIVATE", "CONSTITUTION OF " + companyName + "\nA PRIVATE");
         rConst.put("Company name", companyName);
-        rConst.put("The name of the company is .", "The name of the company is " + companyName + ".");
+        rConst.put("The name of the company is .", "The name of the company is " + (companyName.endsWith(".") ? companyName : companyName + "."));
         rConst.put("is situated at .", "is situated at " + regAddress + ".");
         rConst.put("The share capital of the company is .", "The share capital of the company is " + currency + " " + ordAmt + " divided into " + ordShares + " ordinary shares.");
         rConst.put("Dated this", "Dated this " + today);
@@ -287,13 +291,52 @@ public class DocumentDraftingController {
         rConst.put("[address(es)]", allShAddrs);
         rConst.put("[address]", allShAddrs);
         rConst.put("[date]", today);
-        rConst.put("Name of Shareholder", allShSummaryBuilder.length() > 0 ? allShSummaryBuilder.toString() : sh1Name);
-        rConst.put("Number of Shares Allotted", ordShares + " Ordinary Shares (" + currency + " " + ordAmt + ")");
+        rConst.put("Number of Shares Allotted", "Value of Ordinary Shares");
+        List<List<String>> constSubRows = new ArrayList<>();
+        double totalOrdAmtNum = 1000.0;
+        try { totalOrdAmtNum = Double.parseDouble(ordAmt.replaceAll("[^0-9.]", "")); } catch (Exception ignored) {}
+        double totalOrdSharesNum = 1000.0;
+        try { totalOrdSharesNum = Double.parseDouble(ordShares.replaceAll("[^0-9.]", "")); } catch (Exception ignored) {}
+        for (int i = 0; i < shareholders.size(); i++) {
+            Map<String, Object> sh = shareholders.get(i);
+            String sn = str(sh, "fullName", str(sh, "companyName", str(sh, "name", firstDirName)));
+            String sClass = str(sh, "shareClass", "Ordinary");
+            double valNum = 0;
+            String rawAmt = str(sh, "ordinaryAmount", str(sh, "shareCapitalAmount", str(sh, "amount", "")));
+            if (!rawAmt.isEmpty()) {
+                try { valNum = Double.parseDouble(rawAmt.replaceAll("[^0-9.]", "")); } catch (Exception ignored) {}
+            }
+            if (valNum <= 0) {
+                String pctStr = str(sh, "sharePercentage", str(sh, "sharePercent", ""));
+                if (!pctStr.isEmpty()) {
+                    try {
+                        double pct = Double.parseDouble(pctStr.replaceAll("[^0-9.]", ""));
+                        valNum = totalOrdAmtNum * (pct / 100.0);
+                    } catch (Exception ignored) {}
+                }
+            }
+            if (valNum <= 0) {
+                String shSharesStr = str(sh, "shares", str(sh, "numberOfShares", ""));
+                if (!shSharesStr.isEmpty() && totalOrdSharesNum > 0) {
+                    try {
+                        double shCnt = Double.parseDouble(shSharesStr.replaceAll("[^0-9.]", ""));
+                        valNum = (shCnt / totalOrdSharesNum) * totalOrdAmtNum;
+                    } catch (Exception ignored) {}
+                }
+            }
+            if (valNum <= 0 && shareholders.size() == 1) {
+                valNum = totalOrdAmtNum;
+            }
+            String formattedVal = (valNum == Math.floor(valNum))
+                    ? String.valueOf((long) valNum)
+                    : String.format(Locale.ROOT, "%.2f", valNum);
+            constSubRows.add(Arrays.asList(sn, formattedVal, sClass, currency, ""));
+        }
         generated.add(createFromDocxTemplate(req, appRef, companyName, "CONSTITUTION",
                 "2. Constitution",
                 allShNames, "Shareholders", createdBy,
                 "templates/Constitution.docx",
-                "Constitution_" + safeFile(companyName) + ".docx", rConst, false));
+                "Constitution_" + safeFile(companyName) + ".docx", rConst, false, constSubRows));
 
         // 3. Nominee Director Letters, Register, Agreement, Indemnity & Power of Attorney
         if (hasNomineeDir) {
@@ -304,11 +347,14 @@ public class DocumentDraftingController {
             rNdLet.put("Name of company", companyName);
             rNdLet.put("Reg ofc address of company", regAddress);
             rNdLet.put("Identification no:______", "Identification no: " + ndId);
-            rNdLet.put("Full Name:", "Full Name: " + sh1Name);
-            rNdLet.put("Residential Address:", "Residential Address: " + sh1Addr);
-            rNdLet.put("Passport:", "Passport: " + sh1Id);
-            rNdLet.put("Email:", "Email: " + sh1Email);
-            rNdLet.put("Phone No:", "Phone No: " + sh1Phone);
+            rNdLet.put("Full Name:", "Full Name: " + sh1Name + " ");
+            rNdLet.put("Alias:", "Alias: " + sh1Alias + " ");
+            rNdLet.put("Residential Address:", "Residential Address: " + sh1Addr + " ");
+            rNdLet.put("Nationality:", "Nationality: " + sh1Nat + " ");
+            rNdLet.put("Passport:", "Passport: " + sh1Id + " ");
+            rNdLet.put("Date of birth:", "Date of birth: " + sh1Dob);
+            rNdLet.put("Email:", "Email: " + sh1Email + " ");
+            rNdLet.put("Phone No:", "Phone No: " + sh1Phone + " ");
             rNdLet.put("Date:", "Date: " + today);
             generated.add(createFromDocxTemplate(req, appRef, companyName, "NOMINEE_DIRECTOR_LETTER",
                     "3a. Nominee Director Letter (ND)",
@@ -319,11 +365,14 @@ public class DocumentDraftingController {
             Map<String, String> rRegNd = new LinkedHashMap<>();
             rRegNd.put("Name of Nominee director", ndName);
             rRegNd.put("Name of director", ndName);
-            rRegNd.put("Full Name:", "Full Name: " + sh1Name);
-            rRegNd.put("Residential Address:", "Residential Address: " + sh1Addr);
-            rRegNd.put("Passport:", "Passport: " + sh1Id);
-            rRegNd.put("Email:", "Email: " + sh1Email);
-            rRegNd.put("Phone No:", "Phone No: " + sh1Phone);
+            rRegNd.put("Full Name:", "Full Name: " + sh1Name + " ");
+            rRegNd.put("Alias:", "Alias: " + sh1Alias + " ");
+            rRegNd.put("Residential Address:", "Residential Address: " + sh1Addr + " ");
+            rRegNd.put("Nationality:", "Nationality: " + sh1Nat + " ");
+            rRegNd.put("Passport:", "Passport: " + sh1Id + " ");
+            rRegNd.put("Date of birth:", "Date of birth: " + sh1Dob);
+            rRegNd.put("Email:", "Email: " + sh1Email + " ");
+            rRegNd.put("Phone No:", "Phone No: " + sh1Phone + " ");
             DraftDocument regNdDoc = createFromDocxTemplate(req, appRef, companyName, "REGISTER_NOMINEE_DIRECTOR",
                     "3b. Register of Nominee Director",
                     ndName, "Nominee Director", createdBy,
@@ -332,24 +381,39 @@ public class DocumentDraftingController {
             regNdDoc.setHtmlContent("<div style=\"font-weight:bold;text-align:center;margin-bottom:10px;\">" + esc(companyName) + "<br/><span style=\"font-weight:normal;font-size:12px;\">UEN: Pending Incorporation</span></div>" + (regNdDoc.getHtmlContent() != null ? regNdDoc.getHtmlContent() : ""));
             generated.add(regNdDoc);
 
+            Map<String, Object> clientDirObj = directors.stream()
+                    .filter(d -> !Boolean.TRUE.equals(d.get("isNominee"))
+                            && !"globalisor".equalsIgnoreCase(str(d, "source", ""))
+                            && !"corporate_secretary".equalsIgnoreCase(str(d, "source", "")))
+                    .findFirst().orElse(null);
+            String clientSignatoryName = clientDirObj != null
+                    ? str(clientDirObj, "fullName", str(clientDirObj, "name", sh1Name))
+                    : (!sh1Name.isEmpty() ? sh1Name : firstDirName);
+
             Map<String, String> rNdAgr = new LinkedHashMap<>();
             rNdAgr.put("made on _____________", "made on " + today);
             rNdAgr.put("Name of company", companyName);
             rNdAgr.put("name of company", companyName);
             rNdAgr.put("reg ofc address of company", regAddress);
-            rNdAgr.put("Name of director", ndName);
+            rNdAgr.put("Name of director", clientSignatoryName);
             generated.add(createFromDocxTemplate(req, appRef, companyName, "NOMINEE_DIRECTOR_AGREEMENT",
                     "4. Nominee Director Agreement",
-                    ndName, "Nominee Director / Client", createdBy,
+                    clientSignatoryName, "Client Director / Signatory", createdBy,
                     "templates/Nominee Director Agreement.docx",
                     "Nominee_Director_Agreement_" + safeFile(companyName) + ".docx", rNdAgr, false));
 
             Map<String, String> rInd = new LinkedHashMap<>();
             rInd.put("Date: ______________", "Date: " + today);
+            rInd.put("NAME OF THE COMPANY.;", "• " + companyName + ";");
             rInd.put("NAME OF THE COMPANY", companyName);
             rInd.put("Name of company", companyName);
             rInd.put("NAME OF COMPANY", companyName);
-            rInd.put("Name: name of shareholderDesignation:", "Name: " + allShNames + "\nDesignation: Shareholder");
+            rInd.put("the shareholders of the Company;", "• the shareholders of the Company;");
+            rInd.put("the ultimate beneficial owners of the Company; and", "• the ultimate beneficial owners of the Company; and");
+            rInd.put("any person exercising ultimate control over the Company,", "• any person exercising ultimate control over the Company,");
+            rInd.put("Name: name of shareholder", "Name: " + allShNames);
+            rInd.put("Designation:", "");
+            rInd.put("SHAREHOLDER", "Designation: Shareholder");
             rInd.put("name of shareholder", allShNames);
             generated.add(createFromDocxTemplate(req, appRef, companyName, "LETTER_OF_INDEMNITY",
                     "5. Letter of Indemnity for ND",
@@ -388,27 +452,21 @@ public class DocumentDraftingController {
         Map<String, String> rPoa = new LinkedHashMap<>();
         rPoa.put("Name of company", companyName);
         rPoa.put("Name of director", firstDirName);
+        rPoa.put("Date:PARTIES", "Date: " + today + "\n\nPARTIES");
         rPoa.put("Date:", "Date: " + today);
         rPoa.put("Date: __________________________", "Date: " + today);
+        List<List<String>> poaRows = new ArrayList<>();
+        for (Map<String, Object> sh : shareholders) {
+            String sn = str(sh, "fullName", str(sh, "companyName", str(sh, "name", "")));
+            String sid = str(sh, "idNumber", str(sh, "uen", str(sh, "idNum", "")));
+            if (sn.isEmpty() && sid.isEmpty()) continue;
+            poaRows.add(Arrays.asList(sn, sid, "___________________", today));
+        }
         DraftDocument poaDoc = createFromDocxTemplate(req, appRef, companyName, "POWER_OF_ATTORNEY",
                 "6. Power of Attorney",
                 allShNames, "Shareholders / Grantors", createdBy,
                 "templates/Power of attorney.docx",
-                "Power_of_Attorney_" + safeFile(companyName) + ".docx", rPoa, false);
-        StringBuilder poaShRows = new StringBuilder();
-        for (Map<String, Object> sh : shareholders) {
-            String sn = str(sh, "fullName", str(sh, "companyName", str(sh, "name", "")));
-            String sid = str(sh, "idNumber", str(sh, "uen", str(sh, "idNum", "")));
-            poaShRows.append("<tr><td style=\"border:1px solid #cbd5e1;padding:6px 8px;\">").append(esc(sn))
-                    .append("</td><td style=\"border:1px solid #cbd5e1;padding:6px 8px;\">").append(esc(sid))
-                    .append("</td><td style=\"border:1px solid #cbd5e1;padding:6px 8px;\">___________________</td><td style=\"border:1px solid #cbd5e1;padding:6px 8px;\">").append(esc(today)).append("</td></tr>");
-        }
-        if (poaShRows.length() > 0 && poaDoc.getHtmlContent() != null) {
-            poaDoc.setHtmlContent(poaDoc.getHtmlContent()
-                    + "<div style=\"margin-top:14px;\"><div style=\"font-weight:bold;font-size:12px;\">Schedule A — Shareholders Execution</div>"
-                    + "<table style=\"width:100%;border-collapse:collapse;margin-top:6px;font-size:12px;\"><tr><th style=\"border:1px solid #cbd5e1;padding:6px 8px;text-align:left;\">Shareholder Name</th><th style=\"border:1px solid #cbd5e1;padding:6px 8px;text-align:left;\">ID / Passport / UEN</th><th style=\"border:1px solid #cbd5e1;padding:6px 8px;text-align:left;\">Signature</th><th style=\"border:1px solid #cbd5e1;padding:6px 8px;text-align:left;\">Date</th></tr>"
-                    + poaShRows + "</table></div>");
-        }
+                "Power_of_Attorney_" + safeFile(companyName) + ".docx", rPoa, false, poaRows);
         generated.add(poaDoc);
 
         // 7. Consent to Act as DPO
@@ -788,6 +846,15 @@ public class DocumentDraftingController {
             String title, String signerName, String signerRole, String createdBy,
             String resourcePath, String outputFileName, Map<String, String> replacements, boolean isForm45Header
     ) {
+        return createFromDocxTemplate(req, appRef, companyName, templateKey, title, signerName, signerRole, createdBy, resourcePath, outputFileName, replacements, isForm45Header, null);
+    }
+
+    private DraftDocument createFromDocxTemplate(
+            Requirement req, String appRef, String companyName, String templateKey,
+            String title, String signerName, String signerRole, String createdBy,
+            String resourcePath, String outputFileName, Map<String, String> replacements, boolean isForm45Header,
+            List<List<String>> tableDataRows
+    ) {
         DraftDocument d = new DraftDocument();
         d.setRequirementId(req.getId());
         d.setClientId(req.getUserId());
@@ -814,7 +881,7 @@ public class DocumentDraftingController {
                     while ((entry = zis.getNextEntry()) != null) {
                         byte[] entryBytes = zis.readAllBytes();
                         if ("word/document.xml".equals(entry.getName())) {
-                            entryBytes = replacePlaceholdersInDocumentXml(entryBytes, replacements);
+                            entryBytes = replacePlaceholdersInDocumentXml(entryBytes, replacements, isForm45Header, templateKey, tableDataRows);
                             filledDocXml = entryBytes;
                         }
                         zos.putNextEntry(new ZipEntry(entry.getName()));
@@ -825,7 +892,8 @@ public class DocumentDraftingController {
                 }
                 d.setDocxBase64(Base64.getEncoder().encodeToString(outBaos.toByteArray()));
                 if (filledDocXml != null) {
-                    d.setHtmlContent(renderDocumentXmlToHtml(filledDocXml, isForm45Header));
+                    boolean flattenTables = "CONSTITUTION".equals(templateKey);
+                    d.setHtmlContent(renderDocumentXmlToHtml(filledDocXml, isForm45Header, flattenTables));
                 }
             }
         } catch (Exception e) {
@@ -834,54 +902,474 @@ public class DocumentDraftingController {
         return d;
     }
 
+    private boolean isStruckParagraphText(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (s.isEmpty()) return false;
+        return s.startsWith("[Struck off]")
+                || s.contains("[Struck off — Not Applicable]")
+                || s.contains("(state language/dialect)")
+                || s.startsWith("by…")
+                || s.startsWith("by...")
+                || "(state name)".equals(s)
+                || s.startsWith("NRIC / Passport NO:")
+                || s.startsWith("NRIC NO: …");
+    }
+
+    private void applyBoldToParagraphXml(Document doc, Element p) {
+        NodeList children = p.getChildNodes();
+        for (int k = 0; k < children.getLength(); k++) {
+            Node child = children.item(k);
+            if (child.getNodeType() != Node.ELEMENT_NODE || !"r".equals(child.getLocalName())) continue;
+            Element rEl = (Element) child;
+            Element rPr = null;
+            NodeList rChildren = rEl.getChildNodes();
+            for (int c = 0; c < rChildren.getLength(); c++) {
+                Node rc = rChildren.item(c);
+                if (rc.getNodeType() == Node.ELEMENT_NODE && "rPr".equals(rc.getLocalName())) {
+                    rPr = (Element) rc;
+                    break;
+                }
+            }
+            if (rPr == null) {
+                rPr = doc.createElementNS(W_NS, "w:rPr");
+                if (rEl.getFirstChild() != null) {
+                    rEl.insertBefore(rPr, rEl.getFirstChild());
+                } else {
+                    rEl.appendChild(rPr);
+                }
+            }
+            if (rPr.getElementsByTagNameNS(W_NS, "b").getLength() == 0) {
+                rPr.appendChild(doc.createElementNS(W_NS, "w:b"));
+            }
+        }
+    }
+
+    private void setParagraphTextSplittingNewlinesXml(Document doc, Element tNode, String value) {
+        if (value == null || !value.contains("\n") || !(tNode.getParentNode() instanceof Element parentRun)) {
+            tNode.setAttribute("xml:space", "preserve");
+            tNode.setTextContent(value != null ? value : "");
+            return;
+        }
+        String[] parts = value.split("\n", -1);
+        tNode.setAttribute("xml:space", "preserve");
+        tNode.setTextContent(parts[0]);
+        Node insertAfter = tNode;
+        for (int pi = 1; pi < parts.length; pi++) {
+            Element br = doc.createElementNS(W_NS, "w:br");
+            parentRun.insertBefore(br, insertAfter.getNextSibling());
+            insertAfter = br;
+            if (!parts[pi].isEmpty()) {
+                Element nextT = doc.createElementNS(W_NS, "w:t");
+                nextT.setAttribute("xml:space", "preserve");
+                nextT.setTextContent(parts[pi]);
+                parentRun.insertBefore(nextT, insertAfter.getNextSibling());
+                insertAfter = nextT;
+            }
+        }
+    }
+
+    private void removeElementsByLocalNameNs(Element parent, String localName) {
+        NodeList list = parent.getElementsByTagNameNS(W_NS, localName);
+        for (int i = list.getLength() - 1; i >= 0; i--) {
+            Node node = list.item(i);
+            if (node != null && node.getParentNode() != null) {
+                node.getParentNode().removeChild(node);
+            }
+        }
+    }
+
+    private void formatLabelPrefixBoldXml(Document doc, Element p, String boldPrefix, String restText) {
+        NodeList children = p.getChildNodes();
+        for (int i = children.getLength() - 1; i >= 0; i--) {
+            Node child = children.item(i);
+            if (child.getNodeType() == Node.ELEMENT_NODE && !"pPr".equals(child.getLocalName())) {
+                p.removeChild(child);
+            }
+        }
+        Element boldRun = doc.createElementNS(W_NS, "w:r");
+        Element rPr = doc.createElementNS(W_NS, "w:rPr");
+        rPr.appendChild(doc.createElementNS(W_NS, "w:b"));
+        boldRun.appendChild(rPr);
+        Element boldT = doc.createElementNS(W_NS, "w:t");
+        boldT.setAttribute("xml:space", "preserve");
+        boldT.setTextContent(boldPrefix);
+        boldRun.appendChild(boldT);
+        p.appendChild(boldRun);
+
+        Element restRun = doc.createElementNS(W_NS, "w:r");
+        Element restT = doc.createElementNS(W_NS, "w:t");
+        restT.setAttribute("xml:space", "preserve");
+        restT.setTextContent(restText);
+        restRun.appendChild(restT);
+        p.appendChild(restRun);
+    }
+
+    private void mergeConstitutionSubClauseLabelsXml(Document doc) {
+        NodeList pNodes = doc.getElementsByTagNameNS(W_NS, "p");
+        List<Element> pList = new ArrayList<>(pNodes.getLength());
+        for (int i = 0; i < pNodes.getLength(); i++) {
+            pList.add((Element) pNodes.item(i));
+        }
+        for (int i = 0; i < pList.size() - 1; i++) {
+            Element cur = pList.get(i);
+            StringBuilder curBuf = new StringBuilder();
+            collectParagraphText(cur, curBuf);
+            String label = curBuf.toString().trim();
+            if (!label.matches("^\\([a-z0-9]+\\)$")) continue;
+
+            Element nxt = pList.get(i + 1);
+            StringBuilder nxtBuf = new StringBuilder();
+            collectParagraphText(nxt, nxtBuf);
+            String nxtTrim = nxtBuf.toString().trim();
+            if (nxtTrim.isEmpty() || nxtTrim.matches("^\\([a-z0-9]+\\)$")) continue;
+
+            Element prefixRun = doc.createElementNS(W_NS, "w:r");
+            Element prefixT = doc.createElementNS(W_NS, "w:t");
+            prefixT.setAttribute("xml:space", "preserve");
+            prefixT.setTextContent(label + " ");
+            prefixRun.appendChild(prefixT);
+
+            Node insertBefore = nxt.getFirstChild();
+            while (insertBefore != null && insertBefore.getNodeType() == Node.ELEMENT_NODE && "pPr".equals(insertBefore.getLocalName())) {
+                insertBefore = insertBefore.getNextSibling();
+            }
+            if (insertBefore != null) {
+                nxt.insertBefore(prefixRun, insertBefore);
+            } else {
+                nxt.appendChild(prefixRun);
+            }
+
+            NodeList curTs = cur.getElementsByTagNameNS(W_NS, "t");
+            for (int k = 0; k < curTs.getLength(); k++) {
+                curTs.item(k).setTextContent("");
+            }
+        }
+    }
+
+    private void applyStrikeToParagraphXml(Document doc, Element p) {
+        NodeList children = p.getChildNodes();
+        for (int k = 0; k < children.getLength(); k++) {
+            Node child = children.item(k);
+            if (child.getNodeType() != Node.ELEMENT_NODE || !"r".equals(child.getLocalName())) continue;
+            Element rEl = (Element) child;
+            Element rPr = null;
+            NodeList rChildren = rEl.getChildNodes();
+            for (int c = 0; c < rChildren.getLength(); c++) {
+                Node rc = rChildren.item(c);
+                if (rc.getNodeType() == Node.ELEMENT_NODE && "rPr".equals(rc.getLocalName())) {
+                    rPr = (Element) rc;
+                    break;
+                }
+            }
+            if (rPr == null) {
+                rPr = doc.createElementNS(W_NS, "w:rPr");
+                if (rEl.getFirstChild() != null) {
+                    rEl.insertBefore(rPr, rEl.getFirstChild());
+                } else {
+                    rEl.appendChild(rPr);
+                }
+            }
+            if (rPr.getElementsByTagNameNS(W_NS, "strike").getLength() == 0) {
+                rPr.appendChild(doc.createElementNS(W_NS, "w:strike"));
+            }
+        }
+    }
+
+    private String replaceSinglePass(String input, List<String> sortedKeys, Map<String, String> replacements) {
+        if (input == null || input.isEmpty() || sortedKeys.isEmpty()) return input;
+        StringBuilder sb = new StringBuilder(input.length());
+        int idx = 0;
+        int len = input.length();
+        boolean matchedAny = false;
+        while (idx < len) {
+            String matched = null;
+            for (String key : sortedKeys) {
+                if (input.startsWith(key, idx)) {
+                    matched = key;
+                    break;
+                }
+            }
+            if (matched != null) {
+                String val = replacements.get(matched);
+                sb.append(val != null ? val : "");
+                idx += matched.length();
+                matchedAny = true;
+            } else {
+                sb.append(input.charAt(idx));
+                idx++;
+            }
+        }
+        return matchedAny ? sb.toString() : input;
+    }
+
+    private void setParagraphRightAlignedXml(Document doc, Element p) {
+        setParagraphAlignedXml(doc, p, "right");
+    }
+
+    private void setParagraphAlignedXml(Document doc, Element p, String align) {
+        Element pPr = null;
+        NodeList children = p.getChildNodes();
+        for (int k = 0; k < children.getLength(); k++) {
+            Node child = children.item(k);
+            if (child.getNodeType() == Node.ELEMENT_NODE && "pPr".equals(child.getLocalName())) {
+                pPr = (Element) child;
+                break;
+            }
+        }
+        if (pPr == null) {
+            pPr = doc.createElementNS(W_NS, "w:pPr");
+            if (p.getFirstChild() != null) {
+                p.insertBefore(pPr, p.getFirstChild());
+            } else {
+                p.appendChild(pPr);
+            }
+        }
+        Element jc = null;
+        NodeList jcNodes = pPr.getElementsByTagNameNS(W_NS, "jc");
+        if (jcNodes.getLength() > 0) {
+            jc = (Element) jcNodes.item(0);
+        } else {
+            jc = doc.createElementNS(W_NS, "w:jc");
+            pPr.appendChild(jc);
+        }
+        jc.setAttributeNS(W_NS, "w:val", align);
+    }
+
+    private void collectParagraphText(Node node, StringBuilder out) {
+        if (node == null) return;
+        if (node.getNodeType() == Node.ELEMENT_NODE && W_NS.equals(node.getNamespaceURI())) {
+            String local = node.getLocalName();
+            if ("t".equals(local)) {
+                out.append(node.getTextContent());
+                return;
+            } else if ("br".equals(local)) {
+                out.append('\n');
+                return;
+            }
+        }
+        NodeList children = node.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            collectParagraphText(children.item(i), out);
+        }
+    }
+
     private byte[] replacePlaceholdersInDocumentXml(byte[] xmlBytes, Map<String, String> replacements) throws Exception {
+        return replacePlaceholdersInDocumentXml(xmlBytes, replacements, false);
+    }
+
+    private byte[] replacePlaceholdersInDocumentXml(byte[] xmlBytes, Map<String, String> replacements, boolean isForm45Header) throws Exception {
+        return replacePlaceholdersInDocumentXml(xmlBytes, replacements, isForm45Header, null, null);
+    }
+
+    private void setCellPlainText(Document doc, Element tc, String text) {
+        NodeList pNodes = tc.getElementsByTagNameNS(W_NS, "p");
+        Element p = pNodes.getLength() > 0 ? (Element) pNodes.item(0) : null;
+        if (p == null) {
+            p = doc.createElementNS(W_NS, "w:p");
+            tc.appendChild(p);
+        }
+        NodeList existingRuns = p.getElementsByTagNameNS(W_NS, "r");
+        for (int i = existingRuns.getLength() - 1; i >= 0; i--) {
+            Node r = existingRuns.item(i);
+            if (r.getParentNode() == p) p.removeChild(r);
+        }
+        Element run = doc.createElementNS(W_NS, "w:r");
+        Element t = doc.createElementNS(W_NS, "w:t");
+        t.setAttribute("xml:space", "preserve");
+        t.setTextContent(text != null ? text : "");
+        run.appendChild(t);
+        p.appendChild(run);
+    }
+
+    private String getTableHeaderRowText(Element tbl) {
+        NodeList tblChildren = tbl.getChildNodes();
+        for (int r = 0; r < tblChildren.getLength(); r++) {
+            Node rNode = tblChildren.item(r);
+            if (rNode.getNodeType() != Node.ELEMENT_NODE || !"tr".equals(rNode.getLocalName())) continue;
+            Element firstTr = (Element) rNode;
+            List<Element> cells = new ArrayList<>();
+            NodeList trChildren = firstTr.getChildNodes();
+            for (int c = 0; c < trChildren.getLength(); c++) {
+                Node cn = trChildren.item(c);
+                if (cn.getNodeType() == Node.ELEMENT_NODE && "tc".equals(cn.getLocalName())) {
+                    cells.add((Element) cn);
+                }
+            }
+            if (cells.size() < 4) return "";
+            StringBuilder row0 = new StringBuilder();
+            for (Element cell : cells) collectParagraphText(cell, row0);
+            return row0.toString();
+        }
+        return "";
+    }
+
+    private boolean isConstitutionSubscriberTable(Element tbl) {
+        String txt = getTableHeaderRowText(tbl);
+        return txt.contains("Name of Shareholder") && (txt.contains("Value of Ordinary Shares") || txt.contains("Number of Shares Allotted"));
+    }
+
+    private boolean isPoaShareholderTable(Element tbl) {
+        String txt = getTableHeaderRowText(tbl);
+        return txt.contains("Shareholder Name") && txt.contains("Identification No.");
+    }
+
+    private void populateDynamicDataTables(Document doc, String templateKey, List<List<String>> tableDataRows) {
+        if (tableDataRows == null || tableDataRows.isEmpty()) return;
+        NodeList tbls = doc.getElementsByTagNameNS(W_NS, "tbl");
+        for (int i = 0; i < tbls.getLength(); i++) {
+            Element tbl = (Element) tbls.item(i);
+            boolean match = ("CONSTITUTION".equals(templateKey) && isConstitutionSubscriberTable(tbl))
+                    || ("POWER_OF_ATTORNEY".equals(templateKey) && isPoaShareholderTable(tbl));
+            if (!match) continue;
+
+            List<Element> rows = new ArrayList<>();
+            NodeList tblChildren = tbl.getChildNodes();
+            for (int r = 0; r < tblChildren.getLength(); r++) {
+                Node rn = tblChildren.item(r);
+                if (rn.getNodeType() == Node.ELEMENT_NODE && "tr".equals(rn.getLocalName())) {
+                    rows.add((Element) rn);
+                }
+            }
+            if (rows.size() < 2) continue;
+
+            Element templateRow = rows.get(1);
+            for (int k = 1; k < rows.size(); k++) {
+                tbl.removeChild(rows.get(k));
+            }
+            for (List<String> rowVals : tableDataRows) {
+                Element newRow = (Element) templateRow.cloneNode(true);
+                List<Element> cells = new ArrayList<>();
+                NodeList rc = newRow.getChildNodes();
+                for (int c = 0; c < rc.getLength(); c++) {
+                    Node cn = rc.item(c);
+                    if (cn.getNodeType() == Node.ELEMENT_NODE && "tc".equals(cn.getLocalName())) {
+                        cells.add((Element) cn);
+                    }
+                }
+                for (int col = 0; col < cells.size() && col < rowVals.size(); col++) {
+                    setCellPlainText(doc, cells.get(col), rowVals.get(col));
+                }
+                tbl.appendChild(newRow);
+            }
+        }
+    }
+
+    private byte[] replacePlaceholdersInDocumentXml(byte[] xmlBytes, Map<String, String> replacements, boolean isForm45Header, String templateKey, List<List<String>> tableDataRows) throws Exception {
         DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
         dbf.setNamespaceAware(true);
         Document doc = dbf.newDocumentBuilder().parse(new ByteArrayInputStream(xmlBytes));
+
+        List<String> sortedKeys = new ArrayList<>();
+        if (replacements != null) {
+            for (String k : replacements.keySet()) {
+                if (k != null && !k.isEmpty()) sortedKeys.add(k);
+            }
+            // Match longest keys first so specific keys win over prefixes and replacements are non-overlapping
+            sortedKeys.sort((a, b) -> Integer.compare(b.length(), a.length()));
+        }
 
         NodeList paragraphs = doc.getElementsByTagNameNS(W_NS, "p");
         for (int i = 0; i < paragraphs.getLength(); i++) {
             Element p = (Element) paragraphs.item(i);
             NodeList tNodes = p.getElementsByTagNameNS(W_NS, "t");
-            if (tNodes.getLength() == 0) continue;
+            int n = tNodes.getLength();
+            if (n == 0) continue;
 
-            // Pass 1: Replace within individual <w:t> runs first to preserve run styling, bold/tabs, and alignment
-            for (int j = 0; j < tNodes.getLength(); j++) {
-                Element tNode = (Element) tNodes.item(j);
+            // Snapshot original <w:t> nodes before inserting line-break runs in Pass 1/Pass 2
+            List<Element> origTNodes = new ArrayList<>(n);
+            for (int j = 0; j < n; j++) {
+                origTNodes.add((Element) tNodes.item(j));
+            }
+            boolean[] replacedInPass1 = new boolean[n];
+
+            // Form 45 Director Declaration standalone signature block: place signature line above director name at right corner
+            StringBuilder origFullBuf = new StringBuilder();
+            for (int j = 0; j < n; j++) {
+                origFullBuf.append(origTNodes.get(j).getTextContent());
+            }
+            if (isForm45Header && "Name of director".equals(origFullBuf.toString().trim())) {
+                String dirName = replacements != null ? replacements.getOrDefault("Name of director", "Director") : "Director";
+                Element firstT = origTNodes.get(0);
+                firstT.setAttribute("xml:space", "preserve");
+                firstT.setTextContent("Signature: ___________________________");
+                for (int j = 1; j < n; j++) {
+                    origTNodes.get(j).setTextContent("");
+                }
+                Node parentRun = firstT.getParentNode();
+                if (parentRun != null) {
+                    parentRun.appendChild(doc.createElementNS(W_NS, "w:br"));
+                    Element nameT = doc.createElementNS(W_NS, "w:t");
+                    nameT.setAttribute("xml:space", "preserve");
+                    nameT.setTextContent(dirName != null ? dirName : "");
+                    parentRun.appendChild(nameT);
+                }
+                setParagraphRightAlignedXml(doc, p);
+                continue;
+            }
+
+            // Pass 1: Single-pass replace within individual <w:t> runs first to preserve run styling
+            for (int j = 0; j < n; j++) {
+                Element tNode = origTNodes.get(j);
                 String tOrig = tNode.getTextContent();
                 if (tOrig == null || tOrig.isEmpty()) continue;
-                String tUpd = tOrig;
-                for (Map.Entry<String, String> e : replacements.entrySet()) {
-                    if (tUpd.contains(e.getKey())) {
-                        tUpd = tUpd.replace(e.getKey(), e.getValue() != null ? e.getValue() : "");
-                    }
-                }
+                String tUpd = replaceSinglePass(tOrig, sortedKeys, replacements);
                 if (!tUpd.equals(tOrig)) {
-                    tNode.setAttribute("xml:space", "preserve");
-                    tNode.setTextContent(tUpd);
+                    setParagraphTextSplittingNewlinesXml(doc, tNode, tUpd);
+                    replacedInPass1[j] = true;
                 }
             }
 
-            // Pass 2: Only if a placeholder was split across multiple <w:t> runs, replace on concatenated text
-            StringBuilder full = new StringBuilder();
-            for (int j = 0; j < tNodes.getLength(); j++) {
-                full.append(tNodes.item(j).getTextContent());
-            }
-            String original = full.toString();
-            String updated = original;
-            for (Map.Entry<String, String> e : replacements.entrySet()) {
-                if (updated.contains(e.getKey())) {
-                    updated = updated.replace(e.getKey(), e.getValue() != null ? e.getValue() : "");
+            // Pass 2: Replace placeholders split across contiguous unreplaced <w:t> runs (never re-scan replaced text)
+            int segStart = 0;
+            while (segStart < n) {
+                while (segStart < n && replacedInPass1[segStart]) segStart++;
+                if (segStart >= n) break;
+                int segEnd = segStart;
+                while (segEnd + 1 < n && !replacedInPass1[segEnd + 1]) segEnd++;
+
+                if (segEnd > segStart) {
+                    StringBuilder segBuf = new StringBuilder();
+                    for (int k = segStart; k <= segEnd; k++) {
+                        segBuf.append(origTNodes.get(k).getTextContent());
+                    }
+                    String segOrig = segBuf.toString();
+                    String segUpd = replaceSinglePass(segOrig, sortedKeys, replacements);
+                    if (!segUpd.equals(segOrig)) {
+                        Element firstT = origTNodes.get(segStart);
+                        for (int k = segStart + 1; k <= segEnd; k++) {
+                            origTNodes.get(k).setTextContent("");
+                        }
+                        setParagraphTextSplittingNewlinesXml(doc, firstT, segUpd);
+                    }
                 }
+                segStart = segEnd + 1;
             }
-            if (!updated.equals(original)) {
-                Element firstT = (Element) tNodes.item(0);
-                firstT.setAttribute("xml:space", "preserve");
-                firstT.setTextContent(updated);
-                for (int j = 1; j < tNodes.getLength(); j++) {
-                    tNodes.item(j).setTextContent("");
-                }
+
+            StringBuilder finalBuf = new StringBuilder();
+            collectParagraphText(p, finalBuf);
+            String finalTrim = finalBuf.toString().trim();
+            if (isForm45Header && (finalTrim.startsWith("(ba)") || finalTrim.startsWith("(bb)"))) {
+                removeElementsByLocalNameNs(p, "strike");
+                removeElementsByLocalNameNs(p, "dstrike");
             }
+            if (isStruckParagraphText(finalTrim)) {
+                applyStrikeToParagraphXml(doc, p);
+            }
+            if ("LETTER_OF_INDEMNITY".equals(templateKey) && finalTrim.startsWith("Designation: Shareholder")) {
+                formatLabelPrefixBoldXml(doc, p, "Designation", finalTrim.substring("Designation".length()));
+            }
+            if ("IRREVOCABLE POWER OF ATTORNEY, AUTHORISATION AND UNDERTAKING".equalsIgnoreCase(finalTrim)) {
+                applyBoldToParagraphXml(doc, p);
+            }
+        }
+
+        if ("CONSTITUTION".equals(templateKey)) {
+            mergeConstitutionSubClauseLabelsXml(doc);
+        }
+
+        if (tableDataRows != null && !tableDataRows.isEmpty()) {
+            populateDynamicDataTables(doc, templateKey, tableDataRows);
         }
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -890,6 +1378,10 @@ public class DocumentDraftingController {
     }
 
     private String renderDocumentXmlToHtml(byte[] xmlBytes, boolean isForm45Header) {
+        return renderDocumentXmlToHtml(xmlBytes, isForm45Header, false);
+    }
+
+    private String renderDocumentXmlToHtml(byte[] xmlBytes, boolean isForm45Header, boolean flattenTables) {
         try {
             DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();
             dbf.setNamespaceAware(true);
@@ -915,18 +1407,42 @@ public class DocumentDraftingController {
 
             NodeList children = body.getChildNodes();
             Map<String, Integer> listCounters = new HashMap<>();
+            boolean inBulletList = false;
             for (int i = 0; i < children.getLength(); i++) {
                 Node node = children.item(i);
                 if (node.getNodeType() != Node.ELEMENT_NODE) continue;
                 Element el = (Element) node;
                 String local = el.getLocalName();
                 if ("p".equals(local)) {
+                    StringBuilder rawBuf = new StringBuilder();
+                    collectParagraphText(el, rawBuf);
+                    String rawTrim = rawBuf.toString().trim();
+                    if (rawTrim.startsWith("• ")) {
+                        if (!inBulletList) {
+                            html.append("<ul style=\"margin:6px 0 8px 22px;padding-left:0;list-style-type:disc;\">");
+                            inBulletList = true;
+                        }
+                        String liText = rawTrim.substring(2).trim();
+                        html.append("<li style=\"margin:4px 0;\">").append(esc(liText)).append("</li>");
+                        continue;
+                    }
+                    if (inBulletList) {
+                        html.append("</ul>");
+                        inBulletList = false;
+                    }
                     String pHtml = renderParagraphHtml(el, listCounters);
                     if (isForm45Header && i < 3 && pHtml.contains("CONSENT TO ACT AS DIRECTOR")) continue;
                     if (!pHtml.isEmpty()) html.append(pHtml);
                 } else if ("tbl".equals(local)) {
-                    html.append(renderTableHtml(el));
+                    if (inBulletList) {
+                        html.append("</ul>");
+                        inBulletList = false;
+                    }
+                    html.append(renderTableHtml(el, listCounters, flattenTables));
                 }
+            }
+            if (inBulletList) {
+                html.append("</ul>");
             }
 
             html.append("</div>");
@@ -941,11 +1457,8 @@ public class DocumentDraftingController {
     }
 
     private String renderParagraphHtml(Element p, Map<String, Integer> listCounters) {
-        NodeList tNodes = p.getElementsByTagNameNS(W_NS, "t");
         StringBuilder text = new StringBuilder();
-        for (int j = 0; j < tNodes.getLength(); j++) {
-            text.append(tNodes.item(j).getTextContent());
-        }
+        collectParagraphText(p, text);
         String raw = text.toString().trim();
         if (raw.isEmpty()) return "";
 
@@ -978,23 +1491,61 @@ public class DocumentDraftingController {
             String val = ((Element) jcNodes.item(0)).getAttributeNS(W_NS, "val");
             if ("center".equals(val) || "right".equals(val)) align = val;
         }
-        boolean isBold = p.getElementsByTagNameNS(W_NS, "b").getLength() > 0;
-        boolean isStrike = raw.startsWith("[Struck off]");
+        boolean isBold = isParagraphAllBold(p);
+        boolean hasStrikeXml = p.getElementsByTagNameNS(W_NS, "strike").getLength() > 0
+                || p.getElementsByTagNameNS(W_NS, "dstrike").getLength() > 0;
+        boolean isStrike = hasStrikeXml || isStruckParagraphText(raw);
         String style = "margin:6px 0;text-align:" + align + ";"
                 + (isBold ? "font-weight:bold;" : "")
                 + (isStrike ? "text-decoration:line-through;color:#64748b;" : "");
-        String content = esc(prefix + raw).replace("\n", "<br/>");
+        String content;
+        if (!isBold && raw.startsWith("Designation:") && p.getElementsByTagNameNS(W_NS, "b").getLength() > 0) {
+            content = "<strong>" + esc(prefix + "Designation") + "</strong>" + esc(raw.substring("Designation".length())).replace("\n", "<br/>");
+        } else {
+            content = esc(prefix + raw).replace("\n", "<br/>");
+        }
+        if (isStrike) {
+            content = "<span style=\"text-decoration:line-through;\">" + content + "</span>";
+        }
         return "<p style=\"" + style + "\">" + content + "</p>";
     }
 
+    private boolean isParagraphAllBold(Element p) {
+        NodeList runs = p.getElementsByTagNameNS(W_NS, "r");
+        boolean foundNonEmptyRun = false;
+        for (int i = 0; i < runs.getLength(); i++) {
+            Element run = (Element) runs.item(i);
+            StringBuilder rTxt = new StringBuilder();
+            NodeList ts = run.getElementsByTagNameNS(W_NS, "t");
+            for (int j = 0; j < ts.getLength(); j++) {
+                rTxt.append(ts.item(j).getTextContent());
+            }
+            if (rTxt.toString().trim().isEmpty()) continue;
+            foundNonEmptyRun = true;
+            NodeList bs = run.getElementsByTagNameNS(W_NS, "b");
+            if (bs.getLength() == 0) return false;
+            Element bEl = (Element) bs.item(0);
+            String val = bEl.getAttributeNS(W_NS, "val");
+            if ("0".equals(val) || "false".equalsIgnoreCase(val)) return false;
+        }
+        return foundNonEmptyRun;
+    }
+
     private String renderTableHtml(Element tbl) {
-        StringBuilder sb = new StringBuilder("<table style=\"width:100%;border-collapse:collapse;margin:12px 0;font-size:12.5px;\">");
+        return renderTableHtml(tbl, null, false);
+    }
+
+    private String renderTableHtml(Element tbl, Map<String, Integer> listCounters, boolean flattenTables) {
+        boolean renderAsBorderedTable = !flattenTables || isConstitutionSubscriberTable(tbl);
+        boolean isSubTable = flattenTables && renderAsBorderedTable;
+        StringBuilder sb = new StringBuilder(renderAsBorderedTable ? "<table style=\"width:100%;border-collapse:collapse;margin:14px 0;font-size:12.5px;\">" : "");
         NodeList tblChildren = tbl.getChildNodes();
+        int rowIdx = 0;
         for (int r = 0; r < tblChildren.getLength(); r++) {
             Node rNode = tblChildren.item(r);
             if (rNode.getNodeType() != Node.ELEMENT_NODE || !"tr".equals(rNode.getLocalName())) continue;
             Element tr = (Element) rNode;
-            sb.append("<tr>");
+            if (renderAsBorderedTable) sb.append("<tr>");
             NodeList trChildren = tr.getChildNodes();
             for (int c = 0; c < trChildren.getLength(); c++) {
                 Node cNode = trChildren.item(c);
@@ -1007,19 +1558,32 @@ public class DocumentDraftingController {
                     if (child.getNodeType() != Node.ELEMENT_NODE) continue;
                     String local = child.getLocalName();
                     if ("p".equals(local)) {
-                        String ph = renderParagraphHtml((Element) child);
+                        String ph = renderParagraphHtml((Element) child, flattenTables ? listCounters : null);
                         if (!ph.isEmpty()) cellHtml.append(ph);
                     } else if ("tbl".equals(local)) {
-                        cellHtml.append(renderTableHtml((Element) child));
+                        cellHtml.append(renderTableHtml((Element) child, listCounters, flattenTables));
                     }
                 }
-                sb.append("<td style=\"border:1px solid #cbd5e1;padding:6px 8px;vertical-align:top;\">")
-                  .append(cellHtml.length() > 0 ? cellHtml : "&nbsp;")
-                  .append("</td>");
+                if (!renderAsBorderedTable) {
+                    sb.append(cellHtml);
+                } else if (isSubTable && rowIdx == 0) {
+                    sb.append("<th style=\"border:1px solid #cbd5e1;background:#f8fafc;padding:8px;vertical-align:middle;text-align:center;font-weight:bold;\">")
+                      .append(cellHtml.length() > 0 ? cellHtml : "&nbsp;")
+                      .append("</th>");
+                } else if (isSubTable) {
+                    sb.append("<td style=\"border:1px solid #cbd5e1;padding:10px 8px;vertical-align:middle;text-align:center;height:36px;\">")
+                      .append(cellHtml.length() > 0 ? cellHtml : "&nbsp;")
+                      .append("</td>");
+                } else {
+                    sb.append("<td style=\"border:1px solid #cbd5e1;padding:6px 8px;vertical-align:top;\">")
+                      .append(cellHtml.length() > 0 ? cellHtml : "&nbsp;")
+                      .append("</td>");
+                }
             }
-            sb.append("</tr>");
+            if (renderAsBorderedTable) sb.append("</tr>");
+            rowIdx++;
         }
-        sb.append("</table>");
+        if (renderAsBorderedTable) sb.append("</table>");
         return sb.toString();
     }
 
@@ -1113,6 +1677,16 @@ public class DocumentDraftingController {
             } catch (Exception ignored) {}
         }
         return dm.isEmpty() ? "31 December" : dm;
+    }
+
+    private String resolvePhone(Map<String, Object> m, String def) {
+        if (m == null) return def;
+        String p = str(m, "mobile", str(m, "phone", str(m, "phoneRaw", "")));
+        if (!p.isEmpty()) return p;
+        String cc = str(m, "phoneCountryCode", "");
+        String num = str(m, "phoneNumber", "");
+        String combined = (cc + " " + num).trim();
+        return combined.isEmpty() ? def : combined;
     }
 
     private String str(Map<String, Object> m, String key, String def) {
