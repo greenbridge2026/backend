@@ -162,7 +162,7 @@ public class TaskService {
         if (updated.getClientName() != null) existing.setClientName(updated.getClientName());
         if (updated.getClientEmail() != null) existing.setClientEmail(updated.getClientEmail());
         if (updated.getDueDate() != null) existing.setDueDate(updated.getDueDate());
-        if (updated.getAssignedTo() != null) existing.setAssignedTo(updated.getAssignedTo());
+        if (updated.getAssignedTo() != null) existing.setAssignedTo(normalizeAssignee(updated.getAssignedTo()));
         if (updated.getReminderDateTime() != null) existing.setReminderDateTime(updated.getReminderDateTime());
         if (updated.getReminderNote() != null) existing.setReminderNote(updated.getReminderNote());
         if (updated.getReminderStatus() != null) existing.setReminderStatus(updated.getReminderStatus());
@@ -263,11 +263,38 @@ public class TaskService {
                 }
             }
             return true;
+        }).peek(task -> {
+            if (task.getAssignedTo() != null) {
+                task.setAssignedTo(normalizeAssignee(task.getAssignedTo()));
+            }
         }).toList();
     }
 
     public Optional<Task> getTaskById(String id) {
-        return taskRepository.findById(id);
+        return taskRepository.findById(id).map(task -> {
+            if (task.getAssignedTo() != null) {
+                task.setAssignedTo(normalizeAssignee(task.getAssignedTo()));
+            }
+            return task;
+        });
+    }
+
+    private Task.UserRef normalizeAssignee(Task.UserRef ref) {
+        if (ref == null || ref.getId() == null || ref.getId().trim().isEmpty()) {
+            return ref;
+        }
+        String currentName = ref.getName() != null ? ref.getName().trim() : "";
+        if ((currentName.isEmpty() || "Specialist Staff".equalsIgnoreCase(currentName)) && userRepository != null) {
+            userRepository.findById(ref.getId().trim()).ifPresent(u -> {
+                String fn = u.getFirstName() != null ? u.getFirstName().trim() : "";
+                String ln = u.getLastName() != null ? u.getLastName().trim() : "";
+                String full = (fn + " " + ln).trim();
+                if (!full.isEmpty()) {
+                    ref.setName(full);
+                }
+            });
+        }
+        return ref;
     }
 
     public Optional<Task> getTaskByTicketNumber(String ticketNumber) {
@@ -310,6 +337,9 @@ public class TaskService {
             }
         }
         
+        if (task.getAssignedTo() != null) {
+            task.setAssignedTo(normalizeAssignee(task.getAssignedTo()));
+        }
         if (task.getStatus() == null || task.getStatus().isEmpty()) {
             task.setStatus(task.getAssignedTo() != null && task.getAssignedTo().getId() != null ? "ASSIGNED" : "PENDING");
         }
@@ -417,7 +447,7 @@ public class TaskService {
                 .orElseThrow(() -> new RuntimeException("Task not found with id: " + taskId));
 
         long now = System.currentTimeMillis();
-        task.setAssignedTo(assignee);
+        task.setAssignedTo(normalizeAssignee(assignee));
         if ("PENDING".equals(task.getStatus())) {
             task.setStatus("ASSIGNED");
         }
@@ -478,7 +508,7 @@ public class TaskService {
         String previousStatus = task.getStatus();
 
         // 1. Update Assignee
-        task.setAssignedTo(newAssignee);
+        task.setAssignedTo(normalizeAssignee(newAssignee));
 
         // 2. Update Status if specified
         if (newStatus != null && !newStatus.trim().isEmpty()) {
