@@ -69,6 +69,8 @@ public class DocumentDraftingControllerTest {
 
         Map<String, Object> reqData = new LinkedHashMap<>();
         reqData.put("companyName", "ACME TEST PTE. LTD.");
+        reqData.put("fye", "31 December");
+        reqData.put("financialYearEndLabel", "31 March 2028");
         reqData.put("directors", List.of(dir));
         reqData.put("shareholders", List.of(sh));
         reqData.put("needNomineeDirector", false);
@@ -150,8 +152,10 @@ public class DocumentDraftingControllerTest {
         int firstTbl = constHtml.indexOf("<table");
         assertTrue(firstTbl >= 0, "Expected subscriber table in Constitution");
         assertEquals(-1, constHtml.indexOf("<table", firstTbl + 6), "Expected ONLY subscriber table, no clause layout tables");
-        assertTrue(constHtml.contains("<th ") && constHtml.contains("Value of Ordinary Shares"));
-        assertTrue(constHtml.contains("<td ") && constHtml.contains("SAPNA BHATIA") && constHtml.contains("1000") && constHtml.contains("Ordinary") && constHtml.contains("SGD"));
+        assertTrue(constHtml.contains("<th ") && constHtml.contains("Number of Ordinary Shares"));
+        assertFalse(constHtml.contains("Value of Ordinary Shares"));
+        assertTrue(constHtml.contains("The share capital of the company is SGD 1,000 divided into 1,000 ordinary shares."));
+        assertTrue(constHtml.contains("<td ") && constHtml.contains("SAPNA BHATIA") && constHtml.contains("1,000") && constHtml.contains("Ordinary") && constHtml.contains("SGD"));
         assertFalse(constHtml.contains("ACME TEST PTE. LTD.."));
         assertFalse(constHtml.contains(">(a)</p>"), "Constitution sub-clause (a) should not stand alone on its own line");
         assertFalse(constHtml.contains(">(b)</p>"), "Constitution sub-clause (b) should not stand alone on its own line");
@@ -191,6 +195,10 @@ public class DocumentDraftingControllerTest {
         String indXml = readDocxXml(indemnity.getDocxBase64());
         assertTrue(indXml.contains("• ACME TEST PTE. LTD.;") && indXml.contains("• the shareholders of the Company;"));
         assertTrue(indHtml.contains("Name: SAPNA BHATIA") && indHtml.contains("<strong>Designation</strong>: Shareholder"));
+        int sigLineIdx = indHtml.indexOf("Signature: ___________________________");
+        int nameLineIdx = indHtml.indexOf("Name: SAPNA BHATIA");
+        assertTrue(sigLineIdx > 0 && nameLineIdx > sigLineIdx, "Letter of Indemnity must show Signature first, then Name below");
+        assertTrue(indHtml.contains("width:50%;border:none;"), "Letter of Indemnity should render left and right signature blocks");
         int desIdx = indHtml.indexOf("<strong>Designation</strong>: Shareholder");
         int desPStart = indHtml.lastIndexOf("<p ", desIdx);
         assertTrue(desIdx > 0 && desPStart >= 0 && !indHtml.substring(desPStart, desIdx).contains("font-weight:bold"), "Letter of Indemnity ': Shareholder' must not be bold; only 'Designation' word should be bold");
@@ -212,8 +220,18 @@ public class DocumentDraftingControllerTest {
         assertTrue(poaHtml.contains("EXECUTED BY THE SHAREHOLDERS"));
         int execTblIdx = poaHtml.indexOf("Identification No. / Passport No.");
         assertTrue(execTblIdx > 0 && poaHtml.indexOf("SAPNA BHATIA", execTblIdx) > execTblIdx && poaHtml.indexOf("RA6424760", execTblIdx) > execTblIdx, "Shareholder details must fill the EXECUTED BY THE SHAREHOLDERS table");
+        int execTblEnd = poaHtml.indexOf("</table>", execTblIdx);
+        assertFalse(poaHtml.substring(execTblIdx, execTblEnd).contains("___"), "POA signature box must not contain underscore lines");
         String poaXml = readDocxXml(poa.getDocxBase64());
         assertTrue(poaXml.contains("SAPNA BHATIA") && poaXml.contains("RA6424760"));
+
+        // Consent to Act as DPO checks: NAME OF DPO replaced with director full name & sentence-case address
+        DraftDocument dpo = nonNdDocs.stream().filter(d -> "DPO_CONSENT".equals(d.getTemplateKey())).findFirst().orElseThrow();
+        String dpoHtml = dpo.getHtmlContent();
+        String dpoXml = readDocxXml(dpo.getDocxBase64());
+        assertFalse(dpoHtml.contains("NAME OF DPO"), "NAME OF DPO placeholder must be replaced");
+        assertTrue(dpoHtml.contains("I, SAPNA BHATIA, NRIC/Passport No. RA6424760, residing at 11 Stonybrook Tce, Nsw 2153"));
+        assertTrue(dpoXml.contains("SAPNA BHATIA") && dpoXml.contains("11 Stonybrook Tce, Nsw 2153"));
 
         // Nominee Director Agreement checks: Client side signs (SAPNA BHATIA), and Name + Director are on separate lines
         DraftDocument ndAgr = ndDocs.stream().filter(d -> "NOMINEE_DIRECTOR_AGREEMENT".equals(d.getTemplateKey())).findFirst().orElseThrow();
@@ -223,6 +241,100 @@ public class DocumentDraftingControllerTest {
         assertTrue(ndAgrHtml.contains("Piyush Kumar Chaplot<br/>Director"), "Service provider director name and title should appear one by one below");
         assertFalse(ndAgrHtml.contains("ChaplotDirector"));
         assertFalse(ndAgrHtml.contains("BHATIADirector"));
+
+        // 8. First Board Meeting Resolution checks
+        DraftDocument driwNonNd = nonNdDocs.stream().filter(d -> "DIRECTORS_RESOLUTION".equals(d.getTemplateKey())).findFirst().orElseThrow();
+        String driwNonNdHtml = driwNonNd.getHtmlContent();
+        assertTrue(driwNonNdHtml.contains("Reg. No.: _____________________"));
+        assertFalse(driwNonNdHtml.contains("Reg. No.: Pending Incorporation"));
+        assertTrue(driwNonNdHtml.contains("</div><div style=\"font-size:11px;color:#475569;margin-top:2px;\">10 Anson Road, #16-04 International Plaza, Singapore 079903</div>"));
+        int dirTblStart = driwNonNdHtml.indexOf("Date of appointment");
+        int dirTblEnd = driwNonNdHtml.indexOf("</table>", dirTblStart);
+        String nonNdDirTbl = driwNonNdHtml.substring(dirTblStart, dirTblEnd);
+        assertEquals(nonNdDirTbl.indexOf("SAPNA BHATIA"), nonNdDirTbl.lastIndexOf("SAPNA BHATIA"), "Non-ND DRIW should not duplicate director row");
+        assertFalse(driwNonNdHtml.contains("Name of AllotteeNumber of Ordinary Shares"));
+        assertTrue(driwNonNdHtml.contains("Name of Allottee") && driwNonNdHtml.contains("Number of Ordinary Shares Issued and Allotted"));
+        assertFalse(driwNonNdHtml.contains("(100%)"));
+        assertTrue(driwNonNdHtml.contains("with the first financial year ending on 31 December 2027."));
+        int sigTblStart = driwNonNdHtml.indexOf("Signatures");
+        String sigTblHtml = driwNonNdHtml.substring(sigTblStart);
+        assertFalse(sigTblHtml.contains("_________________"), "Signature table should not contain underscore lines");
+        assertFalse(driwNonNdHtml.contains("Company Secretary:"), "Company Secretary footer must be removed");
+        assertFalse(sigTblHtml.contains("Piyush Kumar Chaplot (S7980739G)"));
+        assertFalse(sigTblHtml.contains("(Company Secretary)"));
+
+        DraftDocument driwNd = ndDocs.stream().filter(d -> "DIRECTORS_RESOLUTION".equals(d.getTemplateKey())).findFirst().orElseThrow();
+        String driwNdHtml = driwNd.getHtmlContent();
+        int ndDirTblStart = driwNdHtml.indexOf("Date of appointment");
+        int ndDirTblEnd = driwNdHtml.indexOf("</table>", ndDirTblStart);
+        String ndDirTbl = driwNdHtml.substring(ndDirTblStart, ndDirTblEnd);
+        assertTrue(ndDirTbl.contains("SAPNA BHATIA") && ndDirTbl.contains("Piyush Kumar Chaplot"), "ND DRIW directors table should include both client and nominee director");
+        assertEquals(ndDirTbl.indexOf("SAPNA BHATIA"), ndDirTbl.lastIndexOf("SAPNA BHATIA"));
+        assertEquals(ndDirTbl.indexOf("RA6424760"), ndDirTbl.lastIndexOf("RA6424760"), "Director ID must not repeat across rows");
+
+        // 9. RONS Notice checks: 3(a)/3(b) bold, subheadings 1..8 non-bold, Declaration non-strikethrough
+        DraftDocument rons = nonNdDocs.stream().filter(d -> "RONS_NOTICE".equals(d.getTemplateKey())).findFirst().orElseThrow();
+        String ronsHtml = rons.getHtmlContent();
+        assertFalse(ronsHtml.contains("(e) If your reply is"));
+        assertFalse(ronsHtml.contains("(f) If your reply is"));
+        int ronsAIdx = ronsHtml.indexOf("(a) If your reply is");
+        int ronsAP = ronsHtml.lastIndexOf("<p ", ronsAIdx);
+        assertTrue(ronsAIdx > 0 && ronsHtml.substring(ronsAP, ronsAIdx).contains("font-weight:bold"), "Point 3(a) must be bold");
+        int ronsBIdx = ronsHtml.indexOf("(b) If your reply is");
+        int ronsBP = ronsHtml.lastIndexOf("<p ", ronsBIdx);
+        assertTrue(ronsBIdx > 0 && ronsHtml.substring(ronsBP, ronsBIdx).contains("font-weight:bold"), "Point 3(b) must be bold");
+        int fnIdx = ronsHtml.indexOf("1. Full name:");
+        int fnP = ronsHtml.lastIndexOf("<p ", fnIdx);
+        assertTrue(fnIdx > 0 && !ronsHtml.substring(fnP, fnIdx).contains("font-weight:bold"), "Individual subheadings must not be bold");
+        int ent1Idx = ronsHtml.indexOf("1. Name:");
+        int ent1P = ronsHtml.lastIndexOf("<p ", ent1Idx);
+        assertTrue(ent1Idx > 0 && !ronsHtml.substring(ent1P, ent1Idx).contains("font-weight:bold"), "Entity subheadings must be numbered 1, 2, ... and not bold");
+        assertTrue(ronsHtml.contains("8. Date on which the shareholder became the legal entity"));
+        int declTextIdx = ronsHtml.indexOf("*I/We hereby declare that the above information provided");
+        int declTextP = ronsHtml.lastIndexOf("<p ", declTextIdx);
+        assertTrue(declTextIdx > 0 && !ronsHtml.substring(declTextP, declTextIdx).contains("line-through"), "RONS Declaration text must not have strikethrough");
+        assertFalse(ronsHtml.contains("ACME TEST PTE. LTD.. as a nominee"));
+
+        // 10. RORC Notice checks: (a)/(b) bold, other headings non-bold, Point 5 no strikethrough, Point 2 blank answers, Signature above Piyush, Controller name in register table, no "name of shareholder"
+        DraftDocument rorc = nonNdDocs.stream().filter(d -> "RORC_NOTICE".equals(d.getTemplateKey())).findFirst().orElseThrow();
+        String rorcHtml = rorc.getHtmlContent();
+        assertFalse(rorcHtml.contains("1. If your reply is"));
+        assertFalse(rorcHtml.contains("2. If your reply is"));
+        int rorcAIdx = rorcHtml.indexOf("(a) If your reply is Yes and you are an individual");
+        int rorcAP = rorcHtml.lastIndexOf("<p ", rorcAIdx);
+        assertTrue(rorcAIdx > 0 && rorcHtml.substring(rorcAP, rorcAIdx).contains("font-weight:bold"), "RORC (a) heading must be bold");
+        int rorcBIdx = rorcHtml.indexOf("(b) If your reply is Yes and you are a legal entity");
+        int rorcBP = rorcHtml.lastIndexOf("<p ", rorcBIdx);
+        assertTrue(rorcBIdx > 0 && rorcHtml.substring(rorcBP, rorcBIdx).contains("font-weight:bold"), "RORC (b) heading must be bold");
+        int rorcPt5Idx = rorcHtml.indexOf("5. IC/Passport number/FIN: RA6424760");
+        int rorcPt5P = rorcHtml.lastIndexOf("<p ", rorcPt5Idx);
+        assertTrue(rorcPt5Idx > 0 && !rorcHtml.substring(rorcPt5P, rorcPt5Idx).contains("line-through"), "RORC Point 5 must not have strikethrough");
+        assertFalse(rorcHtml.substring(rorcPt5P, rorcPt5Idx).contains("font-weight:bold"), "RORC field subheadings must not be bold");
+        int q2Idx = rorcHtml.indexOf("Do you have reasonable grounds");
+        String q2Part = rorcHtml.substring(q2Idx, rorcHtml.indexOf("In this Notice-", q2Idx));
+        assertFalse(q2Part.contains("SAPNA BHATIA"), "RORC Point 2 (reasonable grounds) must not pre-fill answers");
+        assertFalse(q2Part.contains("1990-05-12"));
+        assertTrue(rorcHtml.contains("Signature: ______________________</p><p style=\"margin:6px 0;text-align:left;\">Name: Piyush Kumar Chaplot"));
+        assertFalse(rorcHtml.toLowerCase().contains("name of shareholder"));
+        int regTblIdx = rorcHtml.indexOf("Extract from");
+        assertTrue(regTblIdx > 0 && rorcHtml.indexOf("<td ", regTblIdx) > regTblIdx);
+        int row1CtrlIdx = rorcHtml.indexOf("SAPNA BHATIA", rorcHtml.indexOf("Remarks /"));
+        int row1FullNameIdx = rorcHtml.indexOf("Full name:", rorcHtml.indexOf("Remarks /"));
+        assertTrue(row1CtrlIdx > 0 && row1CtrlIdx < row1FullNameIdx, "Controller name must populate Name of controller cell before Particulars");
+        assertFalse(rorcHtml.substring(row1CtrlIdx, row1FullNameIdx).contains("Alias:"), "Name of controller cell must contain ONLY the controller name, not particulars");
+
+        // 12. Form 45B checks: no "Struck off" wording, rows i..vi struck through, NRIC/Nationality not struck through
+        DraftDocument form45b = nonNdDocs.stream().filter(d -> "FORM_45B".equals(d.getTemplateKey())).findFirst().orElseThrow();
+        String form45bHtml = form45b.getHtmlContent();
+        assertFalse(form45bHtml.contains("[Struck off]"), "Form 45B must not contain 'Struck off' wording");
+        for (String rowMarker : List.of("†2. I am a qualified person", "*(i) a secretary", "*(ii) a qualified person", "*(iii) a public accountant", "*(iv) a member", "*(v) a member", "*(vi) a member")) {
+            int rmIdx = form45bHtml.indexOf(rowMarker);
+            int rmP = form45bHtml.lastIndexOf("<p ", rmIdx);
+            assertTrue(rmIdx > 0 && form45bHtml.substring(rmP, rmIdx).contains("line-through"), "Form 45B row must have strikethrough: " + rowMarker);
+        }
+        int csNricIdx = form45bHtml.indexOf("NRIC/Passport");
+        int csNricP = form45bHtml.lastIndexOf("<p ", csNricIdx);
+        assertTrue(csNricIdx > 0 && !form45bHtml.substring(csNricP, csNricIdx).contains("line-through"), "Form 45B NRIC/Passport/Nationality must not have strikethrough");
 
         // No duplicate field values across ALL generated documents
         List<DraftDocument> allDocs = new ArrayList<>();
