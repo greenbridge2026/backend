@@ -20,7 +20,6 @@ import com.globalisor.backend.security.TenantContext;
 import com.globalisor.backend.websocket.ChatWebSocketHandler;
 import jakarta.servlet.http.HttpServletRequest;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/dashboard")
 public class DashboardController {

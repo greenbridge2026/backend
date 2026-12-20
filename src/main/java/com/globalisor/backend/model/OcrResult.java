@@ -18,6 +18,8 @@ public class OcrResult {
     private String id;
 
     @Indexed
+    private String tenantId = "globalisor";
+    @Indexed
     private String userId;
     @Indexed
     private String requirementId;

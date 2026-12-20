@@ -41,9 +41,10 @@ logging:
 
 globalisor:
   app:
-    jwtSecret: ${GLOBALISOR_APP_JWTSECRET:globalisorSecretKeyThatIsVeryLongAndSecureEnoughForHS256Algorithm1234567890}
+    jwtSecret: ${SMARTCOSEC_JWT_SECRET:${GLOBALISOR_APP_JWTSECRET:globalisorSecretKeyThatIsVeryLongAndSecureEnoughForHS256Algorithm1234567890}}
     jwtExpirationMs: ${GLOBALISOR_APP_JWTEXPIRATIONMS:86400000}
     seed: ${GLOBALISOR_APP_SEED:false}
+    allowedOrigins: ${ALLOWED_ORIGINS:https://www.smartcosec.com,https://smartcosec.com,https://www.globalisor.com,https://globalisor.com,http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173}
 
 gemini:
   api:

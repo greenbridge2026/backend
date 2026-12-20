@@ -32,7 +32,6 @@ import java.util.HashMap;
 import java.util.Date;
 import java.util.List;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/requirements")
 public class RequirementController {

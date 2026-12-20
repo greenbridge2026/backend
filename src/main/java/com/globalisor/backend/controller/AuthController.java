@@ -6,14 +6,21 @@ import com.globalisor.backend.payload.request.SignupRequest;
 import com.globalisor.backend.payload.response.JwtResponse;
 import com.globalisor.backend.payload.response.MessageResponse;
 import com.globalisor.backend.repository.UserRepository;
+import com.globalisor.backend.security.DocumentAccessGuard;
 import com.globalisor.backend.security.EncryptionUtils;
 import com.globalisor.backend.security.JwtUtils;
+import com.globalisor.backend.security.RateLimitService;
 import com.globalisor.backend.security.UserDetailsImpl;
+import jakarta.servlet.http.HttpServletRequest;
 import com.globalisor.backend.model.Kyc;
 import com.globalisor.backend.model.Compliance;
 import com.globalisor.backend.repository.KycRepository;
 import com.globalisor.backend.repository.ComplianceRepository;
 import jakarta.validation.Valid;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.Optional;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
@@ -24,7 +31,6 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
@@ -50,12 +56,22 @@ public class AuthController {
     EncryptionUtils encryptionUtils;
 
     @Autowired
+    private RateLimitService rateLimitService;
+
+    @Autowired
     private com.globalisor.backend.service.NotificationService notificationService;
 
     @PostMapping("/signin")
-    public ResponseEntity<?> authenticateUser(@Valid @RequestBody LoginRequest loginRequest) {
+    public ResponseEntity<?> authenticateUser(@Valid @RequestBody LoginRequest loginRequest, HttpServletRequest httpRequest) {
         String inputLogin = loginRequest.getEmail() != null ? loginRequest.getEmail().trim() : "";
         String rawPassword = loginRequest.getPassword() != null ? loginRequest.getPassword().trim() : "";
+        String clientIp = rateLimitService.extractClientIp(httpRequest);
+
+        if (rateLimitService.isLoginBlocked(clientIp, inputLogin)) {
+            return ResponseEntity.status(429)
+                    .header("Retry-After", "900")
+                    .body(new MessageResponse("Too many failed login attempts. Please try again in 15 minutes."));
+        }
 
         // Find user by ID, Encrypted Email (queryable), or Plain Email
         User user = null;
@@ -89,7 +105,8 @@ public class AuthController {
         }
 
         if (user == null) {
-            return ResponseEntity.status(401).body(new MessageResponse("Error: User or Client ID not found."));
+            rateLimitService.recordLoginFailure(clientIp, inputLogin);
+            return ResponseEntity.status(401).body(new MessageResponse("Error: Invalid email or password."));
         }
 
         // Validate password (check BCrypt or plainPassword match)
@@ -107,8 +124,11 @@ public class AuthController {
         }
 
         if (!passwordMatches) {
-            return ResponseEntity.status(401).body(new MessageResponse("Error: Invalid credentials."));
+            rateLimitService.recordLoginFailure(clientIp, inputLogin);
+            return ResponseEntity.status(401).body(new MessageResponse("Error: Invalid email or password."));
         }
+
+        rateLimitService.clearLoginFailures(clientIp, inputLogin);
 
         Authentication authentication;
         try {
@@ -148,7 +168,13 @@ public class AuthController {
     }
 
     @PostMapping("/signup")
-    public ResponseEntity<?> registerUser(@Valid @RequestBody SignupRequest signUpRequest) {
+    public ResponseEntity<?> registerUser(@Valid @RequestBody SignupRequest signUpRequest, HttpServletRequest httpRequest) {
+        String clientIp = rateLimitService.extractClientIp(httpRequest);
+        if (!rateLimitService.allowRequest("signup:" + clientIp, 5, 15L * 60L * 1000L)) {
+            return ResponseEntity.status(429)
+                    .header("Retry-After", "900")
+                    .body(new MessageResponse("Too many signup attempts. Please try again later."));
+        }
         String encryptedEmailForCheck = encryptionUtils.encryptQueryable(signUpRequest.getEmail());
         if (userRepository.existsByEmail(encryptedEmailForCheck)) {
             return ResponseEntity
@@ -247,5 +273,51 @@ public class AuthController {
                 role);
 
         return ResponseEntity.ok(jwtResp);
+    }
+
+    @PostMapping("/download-token")
+    public ResponseEntity<?> issueDownloadToken(@RequestBody Map<String, Object> body) {
+        UserDetailsImpl user = DocumentAccessGuard.getCurrentUser();
+        if (user == null) {
+            return ResponseEntity.status(401).body(Map.of("success", false, "error", "Unauthorized: Authentication required"));
+        }
+        String rawPath = body != null && body.get("path") != null ? String.valueOf(body.get("path")).trim() : "";
+        if (rawPath.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Missing document path"));
+        }
+        String pathOnly;
+        String cleanQuery = "";
+        try {
+            URI uri = URI.create(rawPath);
+            pathOnly = uri.getRawPath();
+            String rawQuery = uri.getRawQuery();
+            if (rawQuery != null && !rawQuery.isEmpty()) {
+                StringBuilder sb = new StringBuilder();
+                for (String pair : rawQuery.split("&")) {
+                    if (pair.isEmpty()) continue;
+                    String key = pair.contains("=") ? pair.substring(0, pair.indexOf('=')) : pair;
+                    if ("dl_token".equals(key)) continue;
+                    if (!sb.isEmpty()) sb.append('&');
+                    sb.append(pair);
+                }
+                cleanQuery = sb.toString();
+            }
+        } catch (Exception e) {
+            int qIdx = rawPath.indexOf('?');
+            pathOnly = qIdx >= 0 ? rawPath.substring(0, qIdx) : rawPath;
+        }
+        if (pathOnly == null || !DocumentAccessGuard.isProtectedDownloadPath(pathOnly)) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Invalid document path"));
+        }
+        String token = jwtUtils.generateDownloadToken(user.getEmail(), pathOnly);
+        String encodedToken = URLEncoder.encode(token, StandardCharsets.UTF_8);
+        String signedUrl = pathOnly
+                + (cleanQuery.isEmpty() ? "?dl_token=" : "?" + cleanQuery + "&dl_token=")
+                + encodedToken;
+        return ResponseEntity.ok(Map.of(
+                "token", token,
+                "url", signedUrl,
+                "expiresInSeconds", 300
+        ));
     }
 }

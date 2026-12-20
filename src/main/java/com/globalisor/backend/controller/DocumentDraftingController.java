@@ -35,7 +35,6 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api")
 public class DocumentDraftingController {
@@ -48,17 +47,25 @@ public class DocumentDraftingController {
     @Autowired private UserRepository userRepository;
     @Autowired private NotificationService notificationService;
     @Autowired private EmailService emailService;
+    @Autowired private jakarta.servlet.http.HttpServletRequest httpServletRequest;
 
     @GetMapping({"/admin/applications/{id}/draft-documents", "/applications/{id}/draft-documents"})
     public ResponseEntity<List<DraftDocument>> listApplicationDrafts(@PathVariable String id) {
-        return ResponseEntity.ok(draftDocumentRepository.findByRequirementIdOrderByCreatedAtAsc(id));
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<DraftDocument> docs = draftDocumentRepository.findByRequirementIdOrderByCreatedAtAsc(id).stream()
+                .filter(d -> com.globalisor.backend.security.TenantContext.matchesTenant(d.getTenantId(), activeTenant))
+                .toList();
+        return ResponseEntity.ok(docs);
     }
 
     @DeleteMapping("/admin/draft-documents/clear-all")
     public ResponseEntity<?> clearAllDraftDocuments() {
-        long count = draftDocumentRepository.count();
-        draftDocumentRepository.deleteAll();
-        return ResponseEntity.ok(Map.of("deleted", count));
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<DraftDocument> tenantDocs = draftDocumentRepository.findAll().stream()
+                .filter(d -> com.globalisor.backend.security.TenantContext.matchesTenant(d.getTenantId(), activeTenant))
+                .toList();
+        draftDocumentRepository.deleteAll(tenantDocs);
+        return ResponseEntity.ok(Map.of("deleted", tenantDocs.size()));
     }
 
     @GetMapping({"/admin/applications/{id}/nominee-director", "/applications/{id}/nominee-director"})
@@ -583,6 +590,10 @@ public class DocumentDraftingController {
         Optional<DraftDocument> opt = draftDocumentRepository.findById(docId);
         if (opt.isEmpty()) return ResponseEntity.notFound().build();
         DraftDocument doc = opt.get();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        if (!com.globalisor.backend.security.TenantContext.matchesTenant(doc.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         if (body.get("title") != null) doc.setTitle(String.valueOf(body.get("title")));
         if (body.get("htmlContent") != null) doc.setHtmlContent(String.valueOf(body.get("htmlContent")));
         doc.setEdited(true);
@@ -782,12 +793,21 @@ public class DocumentDraftingController {
     }
 
     @GetMapping("/draft-documents/{docId}/download")
-    public ResponseEntity<byte[]> downloadDraftDocx(@PathVariable String docId) {
+    public ResponseEntity<?> downloadDraftDocx(@PathVariable String docId) {
+        com.globalisor.backend.security.UserDetailsImpl user = com.globalisor.backend.security.DocumentAccessGuard.getCurrentUser();
+        if (user == null) {
+            return ResponseEntity.status(401)
+                    .body(Map.of("success", false, "error", "Unauthorized: Authentication required"));
+        }
         Optional<DraftDocument> opt = draftDocumentRepository.findById(docId);
         if (opt.isEmpty() || opt.get().getDocxBase64() == null || opt.get().getDocxBase64().isEmpty()) {
             return ResponseEntity.notFound().build();
         }
         DraftDocument doc = opt.get();
+        if (!com.globalisor.backend.security.DocumentAccessGuard.canAccessRecord(user, doc.getTenantId(), doc.getClientId(), null)) {
+            return ResponseEntity.status(403)
+                    .body(Map.of("success", false, "error", "Forbidden: You do not have access to this document"));
+        }
         byte[] bytes = Base64.getDecoder().decode(doc.getDocxBase64());
         String fname = doc.getFileName() != null ? doc.getFileName() : "document.docx";
         return ResponseEntity.ok()
@@ -797,12 +817,21 @@ public class DocumentDraftingController {
     }
 
     @GetMapping("/draft-documents/{docId}/download-pdf")
-    public ResponseEntity<byte[]> downloadDraftPdf(@PathVariable String docId) {
+    public ResponseEntity<?> downloadDraftPdf(@PathVariable String docId) {
+        com.globalisor.backend.security.UserDetailsImpl user = com.globalisor.backend.security.DocumentAccessGuard.getCurrentUser();
+        if (user == null) {
+            return ResponseEntity.status(401)
+                    .body(Map.of("success", false, "error", "Unauthorized: Authentication required"));
+        }
         Optional<DraftDocument> opt = draftDocumentRepository.findById(docId);
         if (opt.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
         DraftDocument doc = opt.get();
+        if (!com.globalisor.backend.security.DocumentAccessGuard.canAccessRecord(user, doc.getTenantId(), doc.getClientId(), null)) {
+            return ResponseEntity.status(403)
+                    .body(Map.of("success", false, "error", "Forbidden: You do not have access to this document"));
+        }
         String bodyHtml = doc.getHtmlContent() != null && !doc.getHtmlContent().isBlank()
                 ? doc.getHtmlContent()
                 : "<p>" + esc(doc.getTitle()) + "</p>";

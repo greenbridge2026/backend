@@ -25,7 +25,6 @@ import java.util.*;
 
 @RestController
 @RequestMapping("/api/mailbox")
-@CrossOrigin(origins = "*")
 public class MailBoxController {
 
     @Autowired
@@ -342,11 +341,20 @@ public class MailBoxController {
 
     @GetMapping("/{id}/download")
     public ResponseEntity<?> downloadMailItem(@PathVariable String id) {
+        com.globalisor.backend.security.UserDetailsImpl user = com.globalisor.backend.security.DocumentAccessGuard.getCurrentUser();
+        if (user == null) {
+            return ResponseEntity.status(401)
+                    .body(Map.of("success", false, "error", "Unauthorized: Authentication required"));
+        }
         Optional<MailBoxItem> opt = mailBoxRepository.findById(id);
         if (opt.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
         MailBoxItem item = opt.get();
+        if (!com.globalisor.backend.security.DocumentAccessGuard.canAccessRecord(user, item.getTenantId(), item.getClientId(), item.getClientEmail())) {
+            return ResponseEntity.status(403)
+                    .body(Map.of("success", false, "error", "Forbidden: You do not have access to this mail item"));
+        }
         if (gcpStorageService == null || !gcpStorageService.isInitialized() || item.getGcsBlobName() == null) {
             return ResponseEntity.status(404).body(Map.of("error", "Mail file not found in GCP storage."));
         }
@@ -381,6 +389,10 @@ public class MailBoxController {
             return ResponseEntity.notFound().build();
         }
         MailBoxItem item = opt.get();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if (!TenantContext.matchesTenant(item.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         String newStatus = body != null && body.get("status") != null
                 ? String.valueOf(body.get("status")).trim().toUpperCase()
                 : "READ";
@@ -399,6 +411,10 @@ public class MailBoxController {
             return ResponseEntity.notFound().build();
         }
         MailBoxItem item = opt.get();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if (!TenantContext.matchesTenant(item.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         try {
             if (gcpStorageService != null && gcpStorageService.isInitialized() && item.getGcsBlobName() != null) {
                 gcpStorageService.deleteFile(item.getGcsBlobName());

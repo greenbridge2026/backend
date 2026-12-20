@@ -21,7 +21,6 @@ import java.util.Map;
 @Slf4j
 @RestController
 @RequestMapping("/api/mas")
-@CrossOrigin(origins = "*")
 @RequiredArgsConstructor
 public class MasWarehouseController {
 

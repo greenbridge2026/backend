@@ -10,7 +10,6 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.stream.Collectors;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/compliance-events")
 public class ComplianceEventController {
@@ -18,13 +17,19 @@ public class ComplianceEventController {
     @Autowired
     private ComplianceEventRepository complianceEventRepository;
 
+    @Autowired
+    private jakarta.servlet.http.HttpServletRequest httpServletRequest;
+
     @GetMapping
     public ResponseEntity<List<ComplianceEvent>> getAllEvents(
             @RequestParam(required = false) String clientId,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String status) {
         
-        List<ComplianceEvent> list = complianceEventRepository.findAll();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<ComplianceEvent> list = complianceEventRepository.findAll().stream()
+                .filter(e -> com.globalisor.backend.security.TenantContext.matchesTenant(e.getTenantId(), activeTenant))
+                .collect(Collectors.toList());
         
         if (clientId != null && !clientId.isEmpty() && !"all".equalsIgnoreCase(clientId)) {
             list = list.stream().filter(e -> e.getClientId() == null || e.getClientId().equals("all") || e.getClientId().equals(clientId)).collect(Collectors.toList());
@@ -61,6 +66,7 @@ public class ComplianceEventController {
 
     @PostMapping
     public ResponseEntity<ComplianceEvent> createEvent(@RequestBody ComplianceEvent event) {
+        event.setTenantId(com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest));
         if (event.getId() == null || event.getId().isEmpty()) {
             event.setId("COMP-EVT-" + System.currentTimeMillis());
         }
@@ -76,12 +82,16 @@ public class ComplianceEventController {
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<ComplianceEvent> updateEvent(@PathVariable String id, @RequestBody ComplianceEvent updates) {
+    public ResponseEntity<?> updateEvent(@PathVariable String id, @RequestBody ComplianceEvent updates) {
         Optional<ComplianceEvent> opt = complianceEventRepository.findById(id);
         if (opt.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
         ComplianceEvent existing = opt.get();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        if (!com.globalisor.backend.security.TenantContext.matchesTenant(existing.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         if (updates.getTitle() != null) existing.setTitle(updates.getTitle());
         if (updates.getCategory() != null) existing.setCategory(updates.getCategory());
         if (updates.getDueDate() != null) existing.setDueDate(updates.getDueDate());
@@ -102,12 +112,16 @@ public class ComplianceEventController {
     }
 
     @PostMapping("/{id}/complete")
-    public ResponseEntity<ComplianceEvent> completeEvent(@PathVariable String id, @RequestBody(required = false) Map<String, String> body) {
+    public ResponseEntity<?> completeEvent(@PathVariable String id, @RequestBody(required = false) Map<String, String> body) {
         Optional<ComplianceEvent> opt = complianceEventRepository.findById(id);
         if (opt.isEmpty()) {
             return ResponseEntity.notFound().build();
         }
         ComplianceEvent existing = opt.get();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        if (!com.globalisor.backend.security.TenantContext.matchesTenant(existing.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         existing.setStatus("completed");
         
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
@@ -122,9 +136,14 @@ public class ComplianceEventController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteEvent(@PathVariable String id) {
-        if (!complianceEventRepository.existsById(id)) {
+    public ResponseEntity<?> deleteEvent(@PathVariable String id) {
+        Optional<ComplianceEvent> opt = complianceEventRepository.findById(id);
+        if (opt.isEmpty()) {
             return ResponseEntity.notFound().build();
+        }
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        if (!com.globalisor.backend.security.TenantContext.matchesTenant(opt.get().getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
         }
         complianceEventRepository.deleteById(id);
         return ResponseEntity.ok().build();

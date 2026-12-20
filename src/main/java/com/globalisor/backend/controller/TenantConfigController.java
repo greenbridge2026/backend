@@ -4,8 +4,10 @@ import com.globalisor.backend.model.TenantConfig;
 import com.globalisor.backend.model.User;
 import com.globalisor.backend.repository.UserRepository;
 import com.globalisor.backend.security.EncryptionUtils;
+import com.globalisor.backend.security.TenantContext;
 import com.globalisor.backend.service.EmailService;
 import com.globalisor.backend.service.TenantConfigService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -16,7 +18,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/admin/tenants")
 public class TenantConfigController {
@@ -36,11 +37,17 @@ public class TenantConfigController {
     @Autowired(required = false)
     private EncryptionUtils encryptionUtils;
 
+    @Autowired
+    private HttpServletRequest httpServletRequest;
+
     /**
      * List all tenants with masked credentials
      */
     @GetMapping
-    public ResponseEntity<List<TenantConfig>> getAllTenants() {
+    public ResponseEntity<?> getAllTenants() {
+        if (!TenantContext.isPlatformSuperAdmin()) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Platform Super Admin access required"));
+        }
         return ResponseEntity.ok(tenantConfigService.listAllTenantsMasked());
     }
 
@@ -48,7 +55,10 @@ public class TenantConfigController {
      * Get single tenant configuration (secrets masked as ••••••••)
      */
     @GetMapping("/{tenantId}/config")
-    public ResponseEntity<TenantConfig> getTenantConfig(@PathVariable String tenantId) {
+    public ResponseEntity<?> getTenantConfig(@PathVariable String tenantId) {
+        if (!TenantContext.canAccessTenant(tenantId, httpServletRequest)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         return ResponseEntity.ok(tenantConfigService.getMaskedConfig(tenantId));
     }
 
@@ -57,10 +67,13 @@ public class TenantConfigController {
      * automatically encrypted with AES-256 before persisting to MongoDB.
      */
     @PutMapping("/{tenantId}/config")
-    public ResponseEntity<TenantConfig> updateTenantConfig(
+    public ResponseEntity<?> updateTenantConfig(
             @PathVariable String tenantId,
             @RequestBody Map<String, Object> payload
     ) {
+        if (!TenantContext.canAccessTenant(tenantId, httpServletRequest)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         TenantConfig updated = tenantConfigService.saveTenantConfigFromMap(tenantId, payload);
         return ResponseEntity.ok(updated);
     }
@@ -73,6 +86,9 @@ public class TenantConfigController {
             @PathVariable String tenantId,
             @RequestBody Map<String, String> payload
     ) {
+        if (!TenantContext.canAccessTenant(tenantId, httpServletRequest)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         String testRecipient = payload.getOrDefault("recipientEmail", "test@smartcosec.co");
         
         Map<String, Object> metadata = new HashMap<>();
@@ -102,6 +118,9 @@ public class TenantConfigController {
      */
     @PostMapping
     public ResponseEntity<?> createTenant(@RequestBody Map<String, Object> payload) {
+        if (!TenantContext.isPlatformSuperAdmin()) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Platform Super Admin access required"));
+        }
         try {
             // Auto-derive tenantId from tenantName if omitted
             if ((!payload.containsKey("tenantId") || payload.get("tenantId") == null || payload.get("tenantId").toString().trim().isEmpty())
@@ -197,6 +216,9 @@ public class TenantConfigController {
      */
     @PostMapping("/{tenantId}/regenerate-key")
     public ResponseEntity<?> regenerateTenantApiKey(@PathVariable String tenantId) {
+        if (!TenantContext.canAccessTenant(tenantId, httpServletRequest)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         try {
             Map<String, String> res = tenantConfigService.regenerateApiKey(tenantId);
             return ResponseEntity.ok(res);
@@ -215,6 +237,9 @@ public class TenantConfigController {
             @PathVariable String tenantId,
             @RequestBody Map<String, String> payload
     ) {
+        if (!TenantContext.isPlatformSuperAdmin()) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Platform Super Admin access required"));
+        }
         try {
             String status = payload != null ? payload.get("status") : "ACTIVE";
             TenantConfig updated = tenantConfigService.updateTenantStatus(tenantId, status);
@@ -231,6 +256,9 @@ public class TenantConfigController {
      */
     @DeleteMapping("/{tenantId}")
     public ResponseEntity<?> deleteTenant(@PathVariable String tenantId) {
+        if (!TenantContext.isPlatformSuperAdmin()) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Platform Super Admin access required"));
+        }
         try {
             tenantConfigService.deleteTenant(tenantId);
             Map<String, Object> res = new HashMap<>();
@@ -248,6 +276,9 @@ public class TenantConfigController {
      */
     @GetMapping("/analytics")
     public ResponseEntity<?> getSuperAdminAnalytics() {
+        if (!TenantContext.isPlatformSuperAdmin()) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Platform Super Admin access required"));
+        }
         return ResponseEntity.ok(tenantConfigService.getSuperAdminAnalytics());
     }
 }

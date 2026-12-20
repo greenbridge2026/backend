@@ -35,7 +35,17 @@ public class UserDetailsImpl implements UserDetails {
     }
 
     public static UserDetailsImpl build(User user) {
-        List<GrantedAuthority> authorities = List.of(new SimpleGrantedAuthority("ROLE_" + user.getRole()));
+        String rawRole = user.getRole();
+        String normalizedRole = (rawRole == null || rawRole.trim().isEmpty())
+                ? "CLIENT"
+                : rawRole.trim().toUpperCase();
+        if (normalizedRole.startsWith("ROLE_")) {
+            normalizedRole = normalizedRole.substring(5);
+        }
+        if (normalizedRole.isEmpty()) {
+            normalizedRole = "CLIENT";
+        }
+        List<GrantedAuthority> authorities = List.of(new SimpleGrantedAuthority("ROLE_" + normalizedRole));
 
         return new UserDetailsImpl(
                 user.getId(),
