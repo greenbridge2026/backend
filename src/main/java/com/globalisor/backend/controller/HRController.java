@@ -20,7 +20,6 @@ import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.stream.Collectors;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/hr")
 public class HRController {
@@ -281,9 +280,17 @@ public class HRController {
 
     @GetMapping("/attendance/history")
     public ResponseEntity<?> getAttendanceHistory(@RequestParam String userId) {
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        Optional<User> targetUser = userRepository.findById(userId);
+        if (targetUser.isPresent() && !com.globalisor.backend.security.TenantContext.matchesTenant(targetUser.get().getTenantId(), activeTenant)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         List<Attendance> history = attendanceRepository.findByUserIdOrderByDateDesc(userId);
         return ResponseEntity.ok(history);
     }
+
+    @Autowired
+    private jakarta.servlet.http.HttpServletRequest httpServletRequest;
 
     @PostMapping("/status")
     public ResponseEntity<?> changePresenceStatus(@RequestBody Map<String, String> body) {
@@ -299,6 +306,10 @@ public class HRController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "User not found"));
         }
         User user = userOpt.get();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        if (!com.globalisor.backend.security.TenantContext.matchesTenant(user.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         user.setOnlineStatus(status.toUpperCase());
         userRepository.save(user);
 
@@ -312,7 +323,10 @@ public class HRController {
 
     @GetMapping("/attendance/live")
     public ResponseEntity<?> getLiveAttendance() {
-        List<User> users = userRepository.findAll();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<User> users = userRepository.findAll().stream()
+                .filter(u -> com.globalisor.backend.security.TenantContext.matchesTenant(u.getTenantId(), activeTenant))
+                .toList();
         List<Map<String, Object>> liveList = new ArrayList<>();
         String date = LocalDate.now(ZoneId.systemDefault()).format(DateTimeFormatter.ISO_LOCAL_DATE);
 
@@ -370,6 +384,10 @@ public class HRController {
             return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", "User not found"));
         }
         User user = userOpt.get();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        if (!com.globalisor.backend.security.TenantContext.matchesTenant(user.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
 
         Attendance attendance;
         if (attendanceId != null) {
@@ -431,7 +449,10 @@ public class HRController {
 
     @GetMapping("/attendance/dashboard-widgets")
     public ResponseEntity<?> getDashboardWidgets() {
-        List<User> users = userRepository.findAll();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<User> users = userRepository.findAll().stream()
+                .filter(u -> com.globalisor.backend.security.TenantContext.matchesTenant(u.getTenantId(), activeTenant))
+                .toList();
         String date = LocalDate.now(ZoneId.systemDefault()).format(DateTimeFormatter.ISO_LOCAL_DATE);
         
         int totalStaff = 0;
@@ -494,7 +515,10 @@ public class HRController {
 
     @GetMapping("/staff-cards")
     public ResponseEntity<?> getStaffCards() {
-        List<User> users = userRepository.findAll();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<User> users = userRepository.findAll().stream()
+                .filter(u -> com.globalisor.backend.security.TenantContext.matchesTenant(u.getTenantId(), activeTenant))
+                .toList();
         List<Map<String, Object>> cards = new ArrayList<>();
         int index = 1001;
 

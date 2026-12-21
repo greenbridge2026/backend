@@ -26,7 +26,6 @@ import java.net.http.HttpResponse;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/onboarding")
 public class OnboardingController {
@@ -41,23 +40,38 @@ public class OnboardingController {
     @Autowired ChatWebSocketHandler chatWebSocketHandler;
     @Autowired RequirementRepository requirementRepository;
     @Autowired InvoiceRepository invoiceRepository;
+    @Autowired private jakarta.servlet.http.HttpServletRequest httpServletRequest;
 
     // GET all onboardings (admin)
     @GetMapping
     public ResponseEntity<List<Onboarding>> getAllOnboardings() {
-        return ResponseEntity.ok(onboardingRepository.findAllByOrderByCreatedAtDesc());
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<Onboarding> list = onboardingRepository.findAllByOrderByCreatedAtDesc().stream()
+                .filter(o -> com.globalisor.backend.security.TenantContext.matchesTenant(o.getTenantId(), activeTenant))
+                .toList();
+        return ResponseEntity.ok(list);
     }
 
     // GET onboarding by client id
     @GetMapping("/client/{clientId}")
     public ResponseEntity<?> getByClientId(@PathVariable String clientId) {
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        com.globalisor.backend.security.UserDetailsImpl currentUser = com.globalisor.backend.security.DocumentAccessGuard.getCurrentUser();
+        if (currentUser != null && !com.globalisor.backend.security.DocumentAccessGuard.isStaffOrAdmin(currentUser)
+                && !clientId.equalsIgnoreCase(currentUser.getId())) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-client access denied"));
+        }
         Optional<Onboarding> opt = onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(clientId);
         Onboarding ob;
         boolean isNew = false;
         if (opt.isPresent()) {
             ob = opt.get();
+            if (!com.globalisor.backend.security.TenantContext.matchesTenant(ob.getTenantId(), activeTenant)) {
+                return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+            }
         } else {
             ob = new Onboarding();
+            ob.setTenantId(activeTenant);
             ob.setClientId(clientId);
             ob.setDisplayClientId(generateNextDisplayClientId());
             ob.setStatus("in_progress");

@@ -43,4 +43,25 @@ public final class TenantContext {
     public static boolean matchesTenant(String recordTenantId, String activeTenantId) {
         return normalizeTenantId(recordTenantId).equalsIgnoreCase(normalizeTenantId(activeTenantId));
     }
+
+    public static boolean isPlatformSuperAdmin() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && auth.getPrincipal() instanceof UserDetailsImpl userDetails) {
+            boolean isSuper = userDetails.getAuthorities().stream()
+                    .anyMatch(a -> "ROLE_SUPER_ADMIN".equalsIgnoreCase(a.getAuthority()));
+            if (isSuper) {
+                return true;
+            }
+            boolean isAdmin = userDetails.getAuthorities().stream()
+                    .anyMatch(a -> "ROLE_ADMIN".equalsIgnoreCase(a.getAuthority()));
+            if (isAdmin && DEFAULT_TENANT.equalsIgnoreCase(normalizeTenantId(userDetails.getTenantId()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean canAccessTenant(String targetTenantId, HttpServletRequest request) {
+        return isPlatformSuperAdmin() || matchesTenant(targetTenantId, resolveTenantId(request));
+    }
 }

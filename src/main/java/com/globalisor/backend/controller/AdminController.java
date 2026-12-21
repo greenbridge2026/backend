@@ -39,7 +39,6 @@ import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.stream.Collectors;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api")
 public class AdminController {
@@ -106,6 +105,9 @@ public class AdminController {
 
     @Autowired(required = false)
     private com.globalisor.backend.security.JwtUtils jwtUtils;
+
+    @Autowired(required = false)
+    private com.globalisor.backend.service.GcpStorageService gcpStorageService;
 
     @GetMapping("/clients/{id}/services")
     public ResponseEntity<?> getClientServices(@PathVariable String id) {
@@ -2166,6 +2168,45 @@ public class AdminController {
 
 
 
+    @GetMapping("/clients/me")
+    public ResponseEntity<?> getMyClientProfile() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth == null || !(auth.getPrincipal() instanceof UserDetailsImpl userDetails)) {
+            return ResponseEntity.status(401).body(Map.of("success", false, "error", "Unauthorized"));
+        }
+        User u = userRepository.findById(userDetails.getId()).orElse(null);
+        if (u == null && userDetails.getEmail() != null && encryptionUtils != null) {
+            try {
+                String encEmail = encryptionUtils.encryptQueryable(userDetails.getEmail());
+                if (encEmail != null) {
+                    u = userRepository.findByEmail(encEmail).orElse(null);
+                }
+            } catch (Exception ignored) {}
+        }
+        if (u == null && userDetails.getEmail() != null) {
+            u = userRepository.findByEmailIgnoreCase(userDetails.getEmail())
+                    .orElseGet(() -> userRepository.findByEmail(userDetails.getEmail()).orElse(null));
+        }
+        if (u == null) {
+            return ResponseEntity.status(404).body(Map.of("success", false, "error", "User not found"));
+        }
+        String fn = u.getFirstName() != null ? u.getFirstName() : "";
+        String ln = u.getLastName() != null ? u.getLastName() : "";
+        String fullName = (fn + " " + ln).trim();
+        Map<String, Object> profile = new HashMap<>();
+        profile.put("id", u.getId());
+        profile.put("firstName", fn);
+        profile.put("lastName", ln);
+        profile.put("name", fullName);
+        profile.put("email", u.getEmail());
+        profile.put("companyName", u.getCompanyName() != null ? u.getCompanyName() : "");
+        profile.put("status", u.getStatus() != null ? u.getStatus() : "");
+        profile.put("phone", u.getPhone() != null ? u.getPhone() : "");
+        profile.put("role", u.getRole() != null ? u.getRole() : "CLIENT");
+        profile.put("tenantId", TenantContext.normalizeTenantId(u.getTenantId()));
+        return ResponseEntity.ok(profile);
+    }
+
     @GetMapping("/admin/clients")
     public ResponseEntity<?> getClientList(
             @RequestParam(value = "page", defaultValue = "1") int page,
@@ -2408,62 +2449,285 @@ public class AdminController {
     }
 
     @PostMapping("/admin/clients")
-    public ResponseEntity<?> createClient(@RequestBody Map<String, String> body) {
-        String firstName = body.get("firstName");
-        String lastName = body.getOrDefault("lastName", "");
-        String email = body.get("email");
-        String companyName = body.get("companyName");
-        String customPassword = body.get("password");
-        String phone = body.getOrDefault("phone", "");
+    public ResponseEntity<?> createClient(@RequestBody Map<String, Object> body) {
+        if (body == null) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Request body is required."));
+        }
+        String firstName = body.get("firstName") != null ? String.valueOf(body.get("firstName")).trim() : "";
+        String lastName = body.get("lastName") != null ? String.valueOf(body.get("lastName")).trim() : "";
+        String email = body.get("email") != null ? String.valueOf(body.get("email")).trim().toLowerCase() : "";
+        String companyName = body.get("companyName") != null ? String.valueOf(body.get("companyName")).trim() : "";
+        String customPassword = body.get("password") != null ? String.valueOf(body.get("password")).trim() : "";
+        String phone = body.get("phone") != null ? String.valueOf(body.get("phone")).trim() : "";
+        String entityType = body.get("entityType") != null && !String.valueOf(body.get("entityType")).isBlank()
+                ? String.valueOf(body.get("entityType")).trim() : "private_limited";
+        String jurisdiction = body.get("jurisdiction") != null && !String.valueOf(body.get("jurisdiction")).isBlank()
+                ? String.valueOf(body.get("jurisdiction")).trim() : "Singapore";
+        String uen = body.get("uen") != null ? String.valueOf(body.get("uen")).trim() : "";
+        String fye = body.get("fye") != null && !String.valueOf(body.get("fye")).isBlank()
+                ? String.valueOf(body.get("fye")).trim() : "31 December";
+        String serviceType = body.get("serviceType") != null && !String.valueOf(body.get("serviceType")).isBlank()
+                ? String.valueOf(body.get("serviceType")).trim() : "Company Incorporation";
+        String notes = body.get("notes") != null ? String.valueOf(body.get("notes")).trim() : "";
+        String reqStaffId = body.get("assignedStaffId") != null ? String.valueOf(body.get("assignedStaffId")).trim() : "";
+        String reqStaffName = body.get("assignedStaffName") != null ? String.valueOf(body.get("assignedStaffName")).trim() : "";
 
-        if (firstName == null || firstName.trim().isEmpty()) {
+        // Extended corporate profile fields
+        String incorporationDate = strVal(body.get("incorporationDate"));
+        String companyStatus = strValOrDefault(body.get("companyStatus"), "Active");
+        String primaryActivityCode = strVal(body.get("primaryActivityCode"));
+        String primaryActivity = strVal(body.get("primaryActivity"));
+        String secondaryActivityCode = strVal(body.get("secondaryActivityCode"));
+        String secondaryActivity = strVal(body.get("secondaryActivity"));
+        String addressStreet = strVal(body.get("addressStreet"));
+        String addressUnit = strVal(body.get("addressUnit"));
+        String addressPostalCode = strVal(body.get("addressPostalCode"));
+        String addressCountry = strValOrDefault(body.get("addressCountry"), jurisdiction);
+        String registeredAddress = strVal(body.get("registeredAddress"));
+        if (registeredAddress.isEmpty()) {
+            List<String> addrParts = new ArrayList<>();
+            if (!addressStreet.isEmpty()) addrParts.add(addressStreet);
+            if (!addressUnit.isEmpty()) addrParts.add(addressUnit);
+            String tail = (addressPostalCode + " " + addressCountry).trim();
+            if (!tail.isEmpty()) addrParts.add(tail);
+            registeredAddress = String.join(", ", addrParts);
+        }
+        String paidUpCapital = strVal(body.get("paidUpCapital"));
+        String shareCurrency = strValOrDefault(body.get("shareCurrency"), "SGD");
+        String totalShares = strVal(body.get("totalShares"));
+        String shareClass = strValOrDefault(body.get("shareClass"), "Ordinary");
+
+        List<Map<String, Object>> directorsInput = extractMapList(body.get("directors"));
+        List<Map<String, Object>> shareholdersInput = extractMapList(body.get("shareholders"));
+        List<Map<String, Object>> secretariesInput = extractMapList(body.get("secretaries"));
+        List<Map<String, Object>> auditorsInput = extractMapList(body.get("auditors"));
+        List<Map<String, Object>> controllersInput = extractMapList(body.get("controllers"));
+        List<Map<String, Object>> documentsInput = extractMapList(body.get("documents"));
+
+        int localDirectors = parseNonNegativeInt(body.get("localDirectors"), 1);
+        int foreignDirectors = parseNonNegativeInt(body.get("foreignDirectors"), 0);
+        int individualShareholders = parseNonNegativeInt(body.get("individualShareholders"), 1);
+        int corporateShareholders = parseNonNegativeInt(body.get("corporateShareholders"), 0);
+        if (!directorsInput.isEmpty()) {
+            int ld = 0, fd = 0;
+            for (Map<String, Object> d : directorsInput) {
+                String dt = strVal(d.get("directorType")).toLowerCase();
+                String slot = strVal(d.get("slotType")).toLowerCase();
+                if (dt.contains("foreign") || slot.contains("foreign")) fd++;
+                else ld++;
+            }
+            localDirectors = ld;
+            foreignDirectors = fd;
+        }
+        if (!shareholdersInput.isEmpty()) {
+            int ish = 0, csh = 0;
+            for (Map<String, Object> s : shareholdersInput) {
+                String st = strVal(s.get("type")).toLowerCase();
+                if (st.contains("corp")) csh++;
+                else ish++;
+            }
+            individualShareholders = ish;
+            corporateShareholders = csh;
+        }
+        boolean sendInviteEmail = body.get("sendInviteEmail") == null
+                || Boolean.parseBoolean(String.valueOf(body.get("sendInviteEmail")));
+
+        if (firstName.isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "First name is required."));
         }
-
-        if (email == null || email.trim().isEmpty() || !email.contains("@")) {
-            String base = (firstName + (lastName.isEmpty() ? "" : "." + lastName)).toLowerCase().replaceAll("[^a-z0-9]", "");
-            email = base + "@client.globalisor.com";
+        if (companyName.isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("error", "Company name is required."));
+        }
+        if (email.isEmpty() || !email.contains("@") || !email.contains(".")) {
+            return ResponseEntity.badRequest().body(Map.of("error", "A valid client email address is required."));
         }
 
         String encryptedEmail = encryptionUtils.encryptQueryable(email);
-        int suffix = 1;
-        String baseEmail = email.contains("@") ? email.split("@")[0] : email;
-        String domain = email.contains("@") ? email.split("@")[1] : "client.globalisor.com";
-        while (userRepository.existsByEmail(encryptedEmail)) {
-            email = baseEmail + suffix + "@" + domain;
-            encryptedEmail = encryptionUtils.encryptQueryable(email);
-            suffix++;
+        boolean duplicate = userRepository.existsByEmail(encryptedEmail)
+                || userRepository.findByEmailIgnoreCase(email).isPresent();
+        if (duplicate) {
+            return ResponseEntity.status(409).body(Map.of("error", "A client account with this email already exists."));
         }
 
-        String rawPassword;
-        if (customPassword != null && !customPassword.trim().isEmpty()) {
-            rawPassword = customPassword.trim();
-        } else {
-            int randomNum = (int) (Math.random() * 9000) + 1000;
-            rawPassword = "Glob-" + randomNum;
-        }
+        String rawPassword = !customPassword.isEmpty()
+                ? customPassword
+                : ("Glob-" + ((int) (Math.random() * 9000) + 1000));
 
         String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+
+        // Resolve assigned staff specialist (or auto-assign calling STAFF user)
+        String resolvedStaffId = "";
+        String resolvedStaffName = reqStaffName;
+        String resolvedStaffEmail = "";
+        if (!reqStaffId.isEmpty()) {
+            Optional<User> sOpt = userRepository.findById(reqStaffId);
+            if (sOpt.isPresent() && TenantContext.matchesTenant(sOpt.get().getTenantId(), activeTenant)) {
+                User s = sOpt.get();
+                resolvedStaffId = s.getId();
+                resolvedStaffName = ((s.getFirstName() != null ? s.getFirstName() : "") + " " + (s.getLastName() != null ? s.getLastName() : "")).trim();
+                if (resolvedStaffName.isEmpty()) resolvedStaffName = reqStaffName.isEmpty() ? s.getEmail() : reqStaffName;
+                resolvedStaffEmail = s.getEmail() != null ? s.getEmail() : "";
+            }
+        } else {
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof UserDetailsImpl caller) {
+                boolean callerIsStaff = caller.getAuthorities().stream()
+                        .anyMatch(a -> "ROLE_STAFF".equalsIgnoreCase(a.getAuthority()));
+                if (callerIsStaff) {
+                    resolvedStaffId = caller.getId();
+                    resolvedStaffName = ((caller.getFirstName() != null ? caller.getFirstName() : "") + " " + (caller.getLastName() != null ? caller.getLastName() : "")).trim();
+                    if (resolvedStaffName.isEmpty()) resolvedStaffName = caller.getEmail();
+                    resolvedStaffEmail = caller.getEmail() != null ? caller.getEmail() : "";
+                }
+            }
+        }
+
+        String fullName = (firstName + " " + lastName).trim();
         String encodedPassword = encoder.encode(rawPassword);
         User client = new User(firstName, lastName, email, encodedPassword);
         client.setId("C-" + System.currentTimeMillis());
-        client.setRole("USER");
+        client.setRole("CLIENT");
+        client.setStatus("ACTIVE");
         client.setTenantId(activeTenant);
         client.setPlainPassword(rawPassword);
-        client.setCompanyName(companyName != null && !companyName.isEmpty() ? companyName : firstName + " Venture Pte. Ltd.");
+        client.setCompanyName(companyName);
         client.setPhone(phone);
+        if (!resolvedStaffId.isEmpty()) client.setAssignedStaffId(resolvedStaffId);
+        if (!resolvedStaffName.isEmpty()) client.setAssignedStaffName(resolvedStaffName);
+        if (!resolvedStaffEmail.isEmpty()) client.setAssignedStaffEmail(resolvedStaffEmail);
         userRepository.save(client);
 
-        // Auto-initialize Requirement (Company entity)
+        // Auto-initialize Requirement (Company entity + onboarding KYC slot counts)
+        String appRef = "APP-" + (1000 + requirementRepository.count());
         Requirement req = new Requirement();
         req.setId("SRV-" + System.currentTimeMillis());
+        req.setApplicationReferenceNo(appRef);
         req.setUserId(client.getId());
         req.setTenantId(activeTenant);
         req.setStatus("approved");
-        req.setStaff("Unassigned");
+        req.setStaff(!resolvedStaffName.isEmpty() ? resolvedStaffName : "Unassigned");
+        if (!resolvedStaffId.isEmpty()) req.setAssignedStaffId(resolvedStaffId);
+        if (!resolvedStaffName.isEmpty()) req.setAssignedStaffName(resolvedStaffName);
+
+        Map<String, Object> contactMap = new HashMap<>();
+        contactMap.put("firstName", firstName);
+        contactMap.put("lastName", lastName);
+        contactMap.put("email", email);
+        contactMap.put("phone", phone);
+
         Map<String, Object> data = new HashMap<>();
-        data.put("names", Arrays.asList(client.getCompanyName()));
-        data.put("serviceType", "Company Incorporation");
+        // Persist uploaded documents and inline director/shareholder KYC files
+        String clientId = client.getId();
+        String reqId = req.getId();
+        int documentsSaved = 0;
+        List<Map<String, Object>> cleanedDirectors = new ArrayList<>();
+        for (int i = 0; i < directorsInput.size(); i++) {
+            Map<String, Object> dCopy = new HashMap<>(directorsInput.get(i));
+            String personName = strValOrDefault(dCopy.get("fullName"), "Director " + (i + 1));
+            String idDocUrl = persistInlineClientDoc(dCopy.remove("idDocDataUrl"), dCopy.get("idDocFileName"), dCopy.get("idDocMimeType"),
+                    "ID / Passport - " + personName, "Passport / NRIC", "Passport / NRIC", clientId, fullName, companyName, reqId, activeTenant);
+            if (idDocUrl != null) {
+                dCopy.put("idDocumentUrl", idDocUrl);
+                dCopy.put("idDocPreviewUrl", idDocUrl);
+                documentsSaved++;
+            }
+            String addrDocUrl = persistInlineClientDoc(dCopy.remove("addressDocDataUrl"), dCopy.get("addressDocFileName"), dCopy.get("addressDocMimeType"),
+                    "Proof of Address - " + personName, "Proof of Address", "Proof of Address", clientId, fullName, companyName, reqId, activeTenant);
+            if (addrDocUrl != null) {
+                dCopy.put("addressProofUrl", addrDocUrl);
+                dCopy.put("addressDocPreviewUrl", addrDocUrl);
+                documentsSaved++;
+            }
+            dCopy.remove("fileData");
+            cleanedDirectors.add(dCopy);
+        }
+
+        List<Map<String, Object>> cleanedShareholders = new ArrayList<>();
+        for (int i = 0; i < shareholdersInput.size(); i++) {
+            Map<String, Object> sCopy = new HashMap<>(shareholdersInput.get(i));
+            String shName = strValOrDefault(sCopy.get("fullName"), "Shareholder " + (i + 1));
+            String idDocUrl = persistInlineClientDoc(sCopy.remove("idDocDataUrl"), sCopy.get("idDocFileName"), sCopy.get("idDocMimeType"),
+                    "ID / BizFile - " + shName, "Passport / NRIC", "Passport / NRIC", clientId, fullName, companyName, reqId, activeTenant);
+            if (idDocUrl != null) {
+                sCopy.put("idDocumentUrl", idDocUrl);
+                sCopy.put("idDocPreviewUrl", idDocUrl);
+                documentsSaved++;
+            }
+            String addrDocUrl = persistInlineClientDoc(sCopy.remove("addressDocDataUrl"), sCopy.get("addressDocFileName"), sCopy.get("addressDocMimeType"),
+                    "Proof of Address - " + shName, "Proof of Address", "Proof of Address", clientId, fullName, companyName, reqId, activeTenant);
+            if (addrDocUrl != null) {
+                sCopy.put("addressProofUrl", addrDocUrl);
+                sCopy.put("addressDocPreviewUrl", addrDocUrl);
+                documentsSaved++;
+            }
+            sCopy.remove("fileData");
+            cleanedShareholders.add(sCopy);
+        }
+
+        List<Map<String, Object>> savedDocRefs = new ArrayList<>();
+        for (int i = 0; i < documentsInput.size(); i++) {
+            Map<String, Object> docItem = documentsInput.get(i);
+            String docTitle = strValOrDefault(docItem.get("title"), strValOrDefault(docItem.get("fileName"), "Document " + (i + 1)));
+            String docCat = strValOrDefault(docItem.get("category"), "Other");
+            String docType = strValOrDefault(docItem.get("documentType"), docCat);
+            String docUrl = persistInlineClientDoc(docItem.get("fileData"), docItem.get("fileName"), docItem.get("mimeType"),
+                    docTitle, docType, docCat, clientId, fullName, companyName, reqId, activeTenant);
+            if (docUrl != null) {
+                Map<String, Object> ref = new HashMap<>();
+                ref.put("title", docTitle);
+                ref.put("category", docCat);
+                ref.put("fileName", strVal(docItem.get("fileName")));
+                ref.put("url", docUrl);
+                savedDocRefs.add(ref);
+                documentsSaved++;
+            }
+        }
+
+        data.put("companyName", companyName);
+        data.put("names", Collections.singletonList(companyName));
+        data.put("entityType", entityType);
+        data.put("jurisdiction", jurisdiction);
+        data.put("uen", uen);
+        data.put("incorporationDate", incorporationDate);
+        data.put("companyStatus", companyStatus);
+        data.put("fye", fye);
+        data.put("financialYearEnd", fye);
+        data.put("serviceType", serviceType);
+        data.put("primaryActivityCode", primaryActivityCode);
+        data.put("primaryActivity", primaryActivity);
+        data.put("secondaryActivityCode", secondaryActivityCode);
+        data.put("secondaryActivity", secondaryActivity);
+        data.put("registeredAddress", registeredAddress);
+        data.put("addressStreet", addressStreet);
+        data.put("addressUnit", addressUnit);
+        data.put("addressPostalCode", addressPostalCode);
+        data.put("addressCountry", addressCountry);
+        data.put("paidUpCapital", paidUpCapital);
+        data.put("shareCurrency", shareCurrency);
+        data.put("totalShares", totalShares);
+        data.put("shareClass", shareClass);
+        data.put("localDirectors", localDirectors);
+        data.put("foreignDirectors", foreignDirectors);
+        data.put("individualShareholders", individualShareholders);
+        data.put("corporateShareholders", corporateShareholders);
+        if (!cleanedDirectors.isEmpty()) {
+            data.put("directors", cleanedDirectors);
+            data.put("directorKycRecords", cleanedDirectors);
+        }
+        if (!cleanedShareholders.isEmpty()) {
+            data.put("shareholders", cleanedShareholders);
+            data.put("shareholderKycRecords", cleanedShareholders);
+        }
+        if (!secretariesInput.isEmpty()) data.put("secretaries", secretariesInput);
+        if (!auditorsInput.isEmpty()) data.put("auditors", auditorsInput);
+        if (!controllersInput.isEmpty()) {
+            data.put("controllers", controllersInput);
+            data.put("additionalControllers", controllersInput);
+        }
+        if (!savedDocRefs.isEmpty()) data.put("uploadedDocuments", savedDocRefs);
+        data.put("notes", notes);
+        data.put("contact", contactMap);
+        data.put("applicationReferenceNo", appRef);
         req.setData(data);
         req.setUpdatedAt(new Date());
         requirementRepository.save(req);
@@ -2473,10 +2737,10 @@ public class AdminController {
         kyc.setId("KYC-" + System.currentTimeMillis());
         kyc.setClientId(client.getId());
         kyc.setTenantId(activeTenant);
-        kyc.setName(client.getFirstName() + " " + client.getLastName());
+        kyc.setName(fullName);
         kyc.setIdType("Passport / NRIC");
         kyc.setIdNum("Pending Submission");
-        kyc.setNation("Singapore");
+        kyc.setNation(jurisdiction);
         kyc.setStatus("pending");
         kyc.setRisk("Low");
         kyc.setLastUpdated(System.currentTimeMillis());
@@ -2487,7 +2751,7 @@ public class AdminController {
         Compliance comp = new Compliance();
         comp.setId("COMP-" + System.currentTimeMillis());
         comp.setClientId(client.getId());
-        comp.setName(client.getFirstName() + " " + client.getLastName());
+        comp.setName(fullName);
         comp.setType("AML Screening & Corporate Secretarial");
         comp.setStatus("pending");
         comp.setRisk("Low");
@@ -2495,24 +2759,90 @@ public class AdminController {
         comp.getAuditLogs().add("Compliance initialized.");
         complianceRepository.save(comp);
 
-        // Auto-initialize Onboarding
+        // Auto-initialize Onboarding (activated so client can immediately complete KYC & upload docs)
         Onboarding ob = new Onboarding();
         ob.setClientId(client.getId());
         ob.setTenantId(activeTenant);
-        ob.setClientName(client.getFirstName() + " " + client.getLastName());
+        ob.setClientName(fullName);
         ob.setClientEmail(client.getEmail());
+        ob.setJourneyType((foreignDirectors > 0 && localDirectors == 0) ? "FOREIGN" : "LOCAL");
         ob.setStatus("in_progress");
         ob.setPortalActivated(true);
         ob.setProgressPercent(10);
+        if (ob.getStep7FinalDeclaration() != null) {
+            Map<String, Object> declData = ob.getStep7FinalDeclaration().getData() != null
+                    ? ob.getStep7FinalDeclaration().getData()
+                    : new HashMap<>();
+            declData.put("contact", contactMap);
+            ob.getStep7FinalDeclaration().setData(declData);
+        }
+        if (!cleanedDirectors.isEmpty() && ob.getStep2DirectorDetails() != null) {
+            Map<String, Object> dData = new HashMap<>();
+            dData.put("list", cleanedDirectors);
+            ob.getStep2DirectorDetails().setData(dData);
+        }
+        if (!cleanedShareholders.isEmpty() && ob.getStep3IndividualShareholder() != null) {
+            Map<String, Object> sData = new HashMap<>();
+            sData.put("list", cleanedShareholders);
+            ob.getStep3IndividualShareholder().setData(sData);
+        }
+        if (!paidUpCapital.isEmpty() || !totalShares.isEmpty()) {
+            Onboarding.OnboardingStep capStep = ob.getStepShareCapital();
+            if (capStep != null) {
+                Map<String, Object> capData = capStep.getData() != null ? capStep.getData() : new HashMap<>();
+                capData.put("paidUpCapital", paidUpCapital);
+                capData.put("currency", shareCurrency);
+                capData.put("totalShares", totalShares);
+                capData.put("shareClass", shareClass);
+                capStep.setData(capData);
+            }
+        }
+        if (!cleanedDirectors.isEmpty() || !cleanedShareholders.isEmpty()) {
+            if (ob.getDynamicSteps() == null) ob.setDynamicSteps(new HashMap<>());
+            Onboarding.OnboardingStep kycV2 = ob.getDynamicSteps().getOrDefault("kyc_v2", new Onboarding.OnboardingStep("kyc_v2", "KYC v2"));
+            Map<String, Object> kycData = kycV2.getData() != null ? kycV2.getData() : new HashMap<>();
+            if (!cleanedDirectors.isEmpty()) kycData.put("directorKycRecords", cleanedDirectors);
+            if (!cleanedShareholders.isEmpty()) kycData.put("shareholderKycRecords", cleanedShareholders);
+            if (!controllersInput.isEmpty()) kycData.put("additionalControllers", controllersInput);
+            kycV2.setData(kycData);
+            ob.getDynamicSteps().put("kyc_v2", kycV2);
+        }
         ob.setUpdatedAt(System.currentTimeMillis());
         onboardingRepository.save(ob);
+
+        // Generate 7-day magic login link to the onboarding & document upload tab
+        String magicToken = "";
+        if (jwtUtils != null) {
+            try {
+                magicToken = jwtUtils.generateTokenFromEmail(client.getId());
+            } catch (Exception ignored) {}
+        }
+        String onboardingUrl = "/client/portal.html?tab=onboarding"
+                + (!magicToken.isEmpty() ? ("&token=" + java.net.URLEncoder.encode(magicToken, java.nio.charset.StandardCharsets.UTF_8)) : "");
+
+        boolean emailSent = false;
+        if (sendInviteEmail && emailService != null) {
+            try {
+                emailSent = emailService.sendApplicationApprovedDocumentRequestEmail(
+                        client.getEmail(),
+                        fullName,
+                        client.getCompanyName(),
+                        appRef,
+                        rawPassword,
+                        magicToken,
+                        data
+                );
+            } catch (Exception mailEx) {
+                System.err.println("Could not dispatch onboarding invite email: " + mailEx.getMessage());
+            }
+        }
 
         try {
             Map<String, Object> event = new HashMap<>();
             event.put("type", "new_user");
             Map<String, Object> uMap = new HashMap<>();
             uMap.put("id", client.getId());
-            uMap.put("name", (client.getFirstName() + " " + client.getLastName()).trim());
+            uMap.put("name", fullName);
             uMap.put("role", client.getRole());
             uMap.put("email", client.getEmail());
             event.put("user", uMap);
@@ -2520,17 +2850,114 @@ public class AdminController {
         } catch (Exception e) {}
 
         Map<String, Object> response = new HashMap<>();
+        response.put("success", true);
         response.put("id", client.getId());
         response.put("firstName", client.getFirstName());
         response.put("lastName", client.getLastName());
-        response.put("name", client.getFirstName() + " " + client.getLastName());
+        response.put("name", fullName);
         response.put("email", client.getEmail());
         response.put("password", rawPassword);
         response.put("companyName", client.getCompanyName());
         response.put("phone", client.getPhone());
+        response.put("applicationReferenceNo", appRef);
+        response.put("assignedStaffName", !resolvedStaffName.isEmpty() ? resolvedStaffName : "Unassigned");
         response.put("loginUrl", "/login.html");
+        response.put("onboardingUrl", onboardingUrl);
+        response.put("companyDetailUrl", "/admin/company-detail.html?id=" + client.getId());
+        response.put("documentsSaved", documentsSaved);
+        response.put("emailSent", emailSent);
 
         return ResponseEntity.ok(response);
+    }
+
+    private String strVal(Object v) {
+        return v != null ? String.valueOf(v).trim() : "";
+    }
+
+    private String strValOrDefault(Object v, String def) {
+        String s = strVal(v);
+        return s.isEmpty() ? def : s;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> extractMapList(Object v) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (v instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof Map<?, ?> m) {
+                    Map<String, Object> copy = new HashMap<>();
+                    for (Map.Entry<?, ?> e : m.entrySet()) {
+                        if (e.getKey() != null) copy.put(String.valueOf(e.getKey()), e.getValue());
+                    }
+                    out.add(copy);
+                }
+            }
+        }
+        return out;
+    }
+
+    private String persistInlineClientDoc(Object fileDataObj, Object fileNameObj, Object mimeTypeObj,
+                                          String title, String docType, String category,
+                                          String clientId, String clientName, String companyName,
+                                          String reqId, String activeTenant) {
+        if (clientDocumentRepository == null || fileDataObj == null) return null;
+        String raw = String.valueOf(fileDataObj).trim();
+        if (raw.isEmpty()) return null;
+        try {
+            String mimeType = strValOrDefault(mimeTypeObj, "application/pdf");
+            String fileName = strValOrDefault(fileNameObj, title.replaceAll("[^a-zA-Z0-9._-]", "_") + ".pdf");
+            String b64 = raw;
+            if (raw.startsWith("data:") && raw.contains(",")) {
+                String header = raw.substring(5, raw.indexOf(','));
+                if (header.contains(";")) mimeType = header.substring(0, header.indexOf(';'));
+                b64 = raw.substring(raw.indexOf(',') + 1);
+            }
+            byte[] bytes = java.util.Base64.getDecoder().decode(b64);
+            if (bytes.length == 0) return null;
+
+            String docId = "DOC-" + System.currentTimeMillis() + "-" + ((int) (Math.random() * 9000) + 1000);
+            ClientDocument doc = new ClientDocument();
+            doc.setId(docId);
+            doc.setTenantId(activeTenant);
+            doc.setClientId(clientId);
+            doc.setClientName(clientName);
+            doc.setCompanyName(companyName);
+            doc.setApplicationId(reqId);
+            doc.setTitle(title);
+            doc.setOriginalPath(fileName);
+            doc.setCategory(category);
+            doc.setDocumentType(docType);
+            doc.setStatus("approved");
+            doc.setUploadSource("Admin/Staff Add Client");
+            doc.setDate(java.time.LocalDate.now().toString());
+            doc.setUploadDate(java.time.LocalDate.now().toString());
+            doc.setFileSize((long) bytes.length);
+            int dot = fileName.lastIndexOf('.');
+            doc.setFileExtension(dot >= 0 ? fileName.substring(dot + 1).toLowerCase() : "pdf");
+
+            if (gcpStorageService != null && gcpStorageService.isInitialized()) {
+                String safeName = fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                String blobName = "clients/" + clientId + "/onboarding/" + docId + "_" + safeName;
+                gcpStorageService.uploadFile(blobName, bytes, mimeType);
+                doc.setGcsBucket(gcpStorageService.getBucketName());
+                doc.setGcsBlobName(blobName);
+            }
+            clientDocumentRepository.save(doc);
+            return "/api/documents/" + docId + "/download";
+        } catch (Exception e) {
+            System.err.println("Failed to persist uploaded document '" + title + "': " + e.getMessage());
+            return null;
+        }
+    }
+
+    private int parseNonNegativeInt(Object val, int defaultVal) {
+        if (val == null) return defaultVal;
+        try {
+            int parsed = val instanceof Number n ? n.intValue() : Integer.parseInt(String.valueOf(val).trim());
+            return Math.max(0, parsed);
+        } catch (Exception e) {
+            return defaultVal;
+        }
     }
 
     @PostMapping("/admin/clients/bulk-import")

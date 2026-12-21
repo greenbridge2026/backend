@@ -16,6 +16,8 @@ public class ComplianceEvent {
     @Id
     private String id;
     @Indexed
+    private String tenantId = "globalisor";
+    @Indexed
     private String clientId;           // Specific clientId or "all"
     private String companyName;        // Client company name
     private String title;              // e.g. "Financial Year End (FYE)", "Annual Return Filing (ACRA)"

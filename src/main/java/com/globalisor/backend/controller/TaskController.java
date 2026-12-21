@@ -11,11 +11,11 @@ import org.springframework.web.bind.annotation.*;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/tasks")
-@CrossOrigin(origins = "*", allowedHeaders = "*")
 public class TaskController {
 
     @Autowired
@@ -50,18 +50,29 @@ public class TaskController {
         return ResponseEntity.ok(taskService.getTaskFormOptions(activeTenant));
     }
 
+    private boolean isAllowedForTenant(Task task) {
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        return TenantContext.matchesTenant(task.getTenantId(), activeTenant);
+    }
+
+    private ResponseEntity<?> crossTenantForbidden() {
+        return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+    }
+
     @GetMapping("/{id}")
-    public ResponseEntity<Task> getTaskById(@PathVariable String id) {
-        return taskService.getTaskById(id)
-                .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+    public ResponseEntity<?> getTaskById(@PathVariable String id) {
+        Optional<Task> opt = taskService.getTaskById(id);
+        if (opt.isEmpty()) return ResponseEntity.notFound().build();
+        if (!isAllowedForTenant(opt.get())) return crossTenantForbidden();
+        return ResponseEntity.ok(opt.get());
     }
 
     @GetMapping("/ticket/{ticketNumber}")
-    public ResponseEntity<Task> getTaskByTicketNumber(@PathVariable String ticketNumber) {
-        return taskService.getTaskByTicketNumber(ticketNumber)
-                .map(ResponseEntity::ok)
-                .orElse(ResponseEntity.notFound().build());
+    public ResponseEntity<?> getTaskByTicketNumber(@PathVariable String ticketNumber) {
+        Optional<Task> opt = taskService.getTaskByTicketNumber(ticketNumber);
+        if (opt.isEmpty()) return ResponseEntity.notFound().build();
+        if (!isAllowedForTenant(opt.get())) return crossTenantForbidden();
+        return ResponseEntity.ok(opt.get());
     }
 
     @PostMapping
@@ -72,16 +83,20 @@ public class TaskController {
     }
 
     @PutMapping("/{id}")
-    public ResponseEntity<Task> updateTask(@PathVariable String id, @RequestBody Task task) {
+    public ResponseEntity<?> updateTask(@PathVariable String id, @RequestBody Task task) {
+        Optional<Task> existing = taskService.getTaskById(id);
+        if (existing.isPresent() && !isAllowedForTenant(existing.get())) return crossTenantForbidden();
         Task updated = taskService.updateTask(id, task);
         return ResponseEntity.ok(updated);
     }
 
     @PutMapping("/{id}/assign")
-    public ResponseEntity<Task> assignTask(
+    public ResponseEntity<?> assignTask(
             @PathVariable String id,
             @RequestBody Map<String, Object> payload
     ) {
+        Optional<Task> existing = taskService.getTaskById(id);
+        if (existing.isPresent() && !isAllowedForTenant(existing.get())) return crossTenantForbidden();
         Task.UserRef assignee = null;
         if (payload.containsKey("assignee") && payload.get("assignee") != null) {
             Map<String, Object> map = (Map<String, Object>) payload.get("assignee");
@@ -101,10 +116,12 @@ public class TaskController {
     }
 
     @PutMapping("/{id}/handover")
-    public ResponseEntity<Task> handoverTask(
+    public ResponseEntity<?> handoverTask(
             @PathVariable String id,
             @RequestBody Map<String, Object> payload
     ) {
+        Optional<Task> existing = taskService.getTaskById(id);
+        if (existing.isPresent() && !isAllowedForTenant(existing.get())) return crossTenantForbidden();
         Task.UserRef assignee = null;
         if (payload.containsKey("assignee") && payload.get("assignee") != null) {
             Map<String, Object> map = (Map<String, Object>) payload.get("assignee");
@@ -127,10 +144,12 @@ public class TaskController {
     }
 
     @PutMapping("/{id}/status")
-    public ResponseEntity<Task> updateStatus(
+    public ResponseEntity<?> updateStatus(
             @PathVariable String id,
             @RequestBody Map<String, Object> payload
     ) {
+        Optional<Task> existing = taskService.getTaskById(id);
+        if (existing.isPresent() && !isAllowedForTenant(existing.get())) return crossTenantForbidden();
         String status = (String) payload.get("status");
         String resolutionNotes = (String) payload.get("resolutionNotes");
         String performedBy = (String) payload.getOrDefault("performedBy", "Staff");
@@ -187,7 +206,9 @@ public class TaskController {
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<Void> deleteTask(@PathVariable String id) {
+    public ResponseEntity<?> deleteTask(@PathVariable String id) {
+        Optional<Task> existing = taskService.getTaskById(id);
+        if (existing.isPresent() && !isAllowedForTenant(existing.get())) return crossTenantForbidden();
         taskService.deleteTask(id);
         return ResponseEntity.noContent().build();
     }

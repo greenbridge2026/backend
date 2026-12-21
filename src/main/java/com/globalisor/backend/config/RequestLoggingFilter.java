@@ -64,7 +64,10 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
             String method = request.getMethod();
             String uri = request.getRequestURI();
             String query = request.getQueryString();
-            String fullPath = (query != null && !query.isEmpty()) ? (uri + "?" + query) : uri;
+            String maskedQuery = (query != null && !query.isEmpty())
+                    ? query.replaceAll("(?i)(dl_token=)[^&]+", "$1***")
+                    : null;
+            String fullPath = (maskedQuery != null && !maskedQuery.isEmpty()) ? (uri + "?" + maskedQuery) : uri;
 
             String clientIp = getClientIp(request);
             String referer = request.getHeader("Referer");
@@ -225,8 +228,11 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
 
         String rawBody = new String(buf, StandardCharsets.UTF_8);
 
-        // Sanitize password / secret fields if present
-        String sanitized = rawBody.replaceAll("(?i)\"password\"\\s*:\\s*\"[^\"]+\"", "\"password\":\"***\"");
+        // Sanitize password / token / secret fields if present
+        String sanitized = rawBody.replaceAll(
+                "(?i)(\"(?:password|newPassword|oldPassword|currentPassword|plainPassword|encryptedSmtpPassword|encryptedApiToken|encryptedWebhookSecret|apiKey|token|secret|jwt)\"\\s*:\\s*\")[^\"]+(\")",
+                "$1***$2"
+        );
 
         // Sanitize large base64 file payloads so they do not flood logs
         Matcher matcher = BASE64_DATA_PATTERN.matcher(sanitized);

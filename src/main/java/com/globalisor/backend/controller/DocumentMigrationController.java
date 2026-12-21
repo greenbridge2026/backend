@@ -20,7 +20,6 @@ import java.util.*;
 @Slf4j
 @RestController
 @RequestMapping("/api/documents")
-@CrossOrigin(origins = "*")
 public class DocumentMigrationController {
 
     @Autowired
@@ -976,6 +975,12 @@ public class DocumentMigrationController {
     // View or Download Inline (Streaming to avoid heap allocation)
     @GetMapping({"/{id}/view", "/{id}/download"})
     public ResponseEntity<?> viewDocument(@PathVariable("id") String id) {
+        com.globalisor.backend.security.UserDetailsImpl user = com.globalisor.backend.security.DocumentAccessGuard.getCurrentUser();
+        if (user == null) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
+                    .body(java.util.Map.of("success", false, "error", "Unauthorized: Authentication required"));
+        }
+
         Optional<ClientDocument> optional = clientDocumentRepository.findById(id);
         if (optional.isEmpty()) {
             optional = clientDocumentRepository.findFirstByTitleIgnoreCase(id);
@@ -983,6 +988,10 @@ public class DocumentMigrationController {
 
         if (optional.isPresent()) {
             ClientDocument doc = optional.get();
+            if (!com.globalisor.backend.security.DocumentAccessGuard.canAccessRecord(user, doc.getTenantId(), doc.getClientId(), null)) {
+                return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                        .body(java.util.Map.of("success", false, "error", "Forbidden: You do not have access to this document"));
+            }
             if (doc.getGcsBlobName() != null && gcpStorageService.isInitialized()) {
                 try {
                     java.io.InputStream is = gcpStorageService.getDownloadInputStream(doc.getGcsBlobName());
@@ -1004,6 +1013,11 @@ public class DocumentMigrationController {
                     log.warn("Could not stream blob from GCS for doc {}: {}", id, e.getMessage());
                 }
             }
+        }
+
+        if (optional.isEmpty() && !com.globalisor.backend.security.DocumentAccessGuard.isStaffOrAdmin(user)) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(java.util.Map.of("success", false, "error", "Document not found"));
         }
 
         // Return a dynamic minimal PDF document stream for previews using actual document title if present

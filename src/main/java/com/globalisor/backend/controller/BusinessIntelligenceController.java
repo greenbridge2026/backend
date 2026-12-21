@@ -30,7 +30,6 @@ import java.util.stream.Collectors;
 @Slf4j
 @RestController
 @RequestMapping("/api/admin/intelligence")
-@CrossOrigin(origins = "*")
 public class BusinessIntelligenceController {
 
     @Autowired

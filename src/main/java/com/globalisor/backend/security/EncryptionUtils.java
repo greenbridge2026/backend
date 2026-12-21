@@ -1,5 +1,7 @@
 package com.globalisor.backend.security;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.encrypt.Encryptors;
 import org.springframework.security.crypto.encrypt.TextEncryptor;
@@ -15,6 +17,8 @@ import java.util.Base64;
 @Component
 public class EncryptionUtils {
 
+    private static final Logger log = LoggerFactory.getLogger(EncryptionUtils.class);
+
     @Value("${globalisor.app.encryptionSecret:mySuperSecretKey123}")
     private String secret;
 
@@ -26,6 +30,9 @@ public class EncryptionUtils {
 
     @PostConstruct
     public void init() throws Exception {
+        if ("mySuperSecretKey123".equals(secret)) {
+            log.warn("[SECURITY-WARN] Using default fallback globalisor.app.encryptionSecret. Plan a key-rotation migration before setting a new value so existing encrypted user PII remains readable.");
+        }
         this.strongEncryptor = Encryptors.text(secret, salt);
 
         // Deterministic encryptor setup

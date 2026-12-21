@@ -18,6 +18,21 @@ public class ApiKeyValidator {
     private TenantConfigRepository tenantConfigRepository;
 
     /**
+     * Validates that the caller is an authenticated JWT user (rejects API-key-only and unauthenticated calls).
+     * Returns null when authorized, or an error ResponseEntity (401) when blocked.
+     */
+    public ResponseEntity<?> validateJwtOnly() {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.getPrincipal() instanceof UserDetailsImpl) {
+            return null;
+        }
+        return ResponseEntity.status(401).body(Map.of(
+                "success", false,
+                "error", "Unauthorized: Authentication required (valid JWT)"
+        ));
+    }
+
+    /**
      * Validates that the caller is either an authenticated JWT user or presents a valid active X-API-Key.
      * Returns null when authorized, or an error ResponseEntity (401/403/503) when blocked.
      */

@@ -20,7 +20,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.util.*;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/invoices")
 public class InvoiceController {
@@ -292,6 +291,10 @@ public class InvoiceController {
         Optional<Invoice> opt = invoiceRepository.findById(id);
         if (opt.isEmpty()) return ResponseEntity.notFound().build();
         Invoice inv = opt.get();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if (!TenantContext.matchesTenant(inv.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         String method = body != null && body.get("paymentMethod") != null ? String.valueOf(body.get("paymentMethod")).trim() : "Bank Transfer / PayNow";
         String ref = body != null && body.get("paymentReference") != null ? String.valueOf(body.get("paymentReference")).trim() : "";
         String confirmedBy = body != null && body.get("confirmedBy") != null ? String.valueOf(body.get("confirmedBy")).trim() : "Admin";
@@ -309,6 +312,10 @@ public class InvoiceController {
         Optional<Invoice> opt = invoiceRepository.findById(id);
         if (opt.isEmpty()) return ResponseEntity.notFound().build();
         Invoice inv = opt.get();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if (!TenantContext.matchesTenant(inv.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         inv.setStatus("PENDING");
         inv.setPaidAt(null);
         inv.setPaymentReference(null);
@@ -321,6 +328,10 @@ public class InvoiceController {
         Optional<Invoice> opt = invoiceRepository.findById(id);
         if (opt.isEmpty()) return ResponseEntity.notFound().build();
         Invoice inv = opt.get();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if (!TenantContext.matchesTenant(inv.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         if (inv.getClientEmail() == null || inv.getClientEmail().trim().isEmpty()) {
             return ResponseEntity.badRequest().body(Map.of("error", "Client email is missing on this invoice."));
         }
@@ -334,7 +345,12 @@ public class InvoiceController {
 
     @DeleteMapping("/{id}")
     public ResponseEntity<?> deleteInvoice(@PathVariable String id) {
-        if (!invoiceRepository.existsById(id)) return ResponseEntity.notFound().build();
+        Optional<Invoice> opt = invoiceRepository.findById(id);
+        if (opt.isEmpty()) return ResponseEntity.notFound().build();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if (!TenantContext.matchesTenant(opt.get().getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         invoiceRepository.deleteById(id);
         return ResponseEntity.ok(Map.of("success", true));
     }

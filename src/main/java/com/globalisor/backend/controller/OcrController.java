@@ -11,13 +11,15 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.*;
 
-@CrossOrigin(origins = "*", maxAge = 3600)
 @RestController
 @RequestMapping("/api/ocr")
 public class OcrController {
 
     @Autowired
     OcrResultRepository ocrResultRepository;
+
+    @Autowired
+    private jakarta.servlet.http.HttpServletRequest httpServletRequest;
 
     /**
      * Save OCR extraction result from client-side processing
@@ -34,11 +36,15 @@ public class OcrController {
             userId = ocrResult.getUserId();
         }
 
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
         // Upsert: check if we already have a result for this user + fieldPath
         if (userId != null && ocrResult.getFieldPath() != null) {
             Optional<OcrResult> existing = ocrResultRepository.findByUserIdAndFieldPath(userId, ocrResult.getFieldPath());
             if (existing.isPresent()) {
                 OcrResult ex = existing.get();
+                if (ex.getTenantId() == null || ex.getTenantId().isBlank()) {
+                    ex.setTenantId(activeTenant);
+                }
                 ex.setStatus(ocrResult.getStatus());
                 ex.setConfidence(ocrResult.getConfidence());
                 ex.setExtractedFields(ocrResult.getExtractedFields());
@@ -52,6 +58,7 @@ public class OcrController {
             }
         }
 
+        ocrResult.setTenantId(activeTenant);
         ocrResult.setUserId(userId != null ? userId : ocrResult.getUserId());
         if (ocrResult.getId() == null) {
             ocrResult.setId("ocr-" + System.currentTimeMillis());
@@ -69,6 +76,10 @@ public class OcrController {
         Optional<OcrResult> opt = ocrResultRepository.findById(id);
         if (opt.isEmpty()) return ResponseEntity.notFound().build();
         OcrResult result = opt.get();
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        if (!com.globalisor.backend.security.TenantContext.matchesTenant(result.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
         result.setReviewedByClient(true);
         result.setUpdatedAt(new Date());
         return ResponseEntity.ok(ocrResultRepository.save(result));
@@ -100,6 +111,10 @@ public class OcrController {
      */
     @GetMapping("/all")
     public ResponseEntity<?> getAllOcrResults() {
-        return ResponseEntity.ok(ocrResultRepository.findAll());
+        String activeTenant = com.globalisor.backend.security.TenantContext.resolveTenantId(httpServletRequest);
+        List<OcrResult> list = ocrResultRepository.findAll().stream()
+                .filter(r -> com.globalisor.backend.security.TenantContext.matchesTenant(r.getTenantId(), activeTenant))
+                .toList();
+        return ResponseEntity.ok(list);
     }
 }
