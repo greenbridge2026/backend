@@ -1040,6 +1040,380 @@ public class AdminController {
         return ResponseEntity.notFound().build();
     }
 
+    @PostMapping({"/admin/applications/missing-summaries", "/applications/missing-summaries"})
+    public ResponseEntity<?> getApplicationsMissingSummaries(@RequestBody(required = false) Map<String, Object> body) {
+        List<String> ids = new ArrayList<>();
+        if (body != null && body.get("ids") instanceof List<?> rawIds) {
+            for (Object o : rawIds) {
+                if (o != null && !String.valueOf(o).trim().isEmpty()) {
+                    ids.add(String.valueOf(o).trim());
+                }
+            }
+        }
+        Map<String, Object> results = new HashMap<>();
+        for (String id : ids) {
+            try {
+                ResponseEntity<?> resp = getApplicationDetails(id);
+                if (resp.getStatusCode().is2xxSuccessful() && resp.getBody() instanceof Map<?, ?> bodyMap) {
+                    Map<String, Object> lite = new HashMap<>();
+                    for (Map.Entry<?, ?> e : bodyMap.entrySet()) {
+                        String k = String.valueOf(e.getKey());
+                        if ("data".equals(k) && e.getValue() instanceof Map<?, ?> dMap) {
+                            lite.put("data", stripLargeDataUrlsFromMap(dMap));
+                        } else {
+                            lite.put(k, e.getValue());
+                        }
+                    }
+                    results.put(id, lite);
+                }
+            } catch (Exception ignored) {}
+        }
+        return ResponseEntity.ok(Map.of("applications", results));
+    }
+
+    @RequestMapping(value = {"/admin/applications/{id}/details", "/applications/{id}/details"}, method = {RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.POST})
+    public ResponseEntity<?> updateApplicationDetails(@PathVariable String id, @RequestBody Map<String, Object> body) {
+        if (body == null) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Request body is required"));
+        }
+
+        Optional<Requirement> reqOpt = findRequirementFlexible(id);
+        final Optional<Onboarding> obOpt;
+        if (reqOpt.isPresent() && reqOpt.get().getUserId() != null) {
+            obOpt = onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(reqOpt.get().getUserId());
+        } else {
+            Optional<Onboarding> directOb = onboardingRepository.findById(id);
+            obOpt = directOb.isPresent() ? directOb : onboardingRepository.findFirstByClientIdOrderByCreatedAtDesc(id);
+        }
+
+        if (reqOpt.isEmpty() && obOpt.isEmpty()) {
+            return ResponseEntity.notFound().build();
+        }
+
+        String actorName = extractStaffActorName();
+        String clientId = reqOpt.map(Requirement::getUserId).orElseGet(() -> obOpt.map(Onboarding::getClientId).orElse(id));
+        String tenantId = reqOpt.map(Requirement::getTenantId).orElseGet(() -> obOpt.map(Onboarding::getTenantId).orElse("globalisor"));
+        if (tenantId == null || tenantId.isEmpty()) tenantId = "globalisor";
+
+        Map<String, Object> baseData = reqOpt.isPresent() && reqOpt.get().getData() != null
+                ? new HashMap<>(reqOpt.get().getData())
+                : new HashMap<>();
+        obOpt.ifPresent(ob -> enrichDataFromOnboarding(baseData, ob));
+
+        String[] allowedKeys = {
+                "names", "companyName", "alternativeCompanyName1", "alternativeCompanyName2",
+                "companySuffix", "entityType", "jurisdiction",
+                "activities", "primarySsic", "secondarySsic", "primaryActivity", "secondaryActivity",
+                "primaryActivityCode", "secondaryActivityCode", "customPrimaryActivity", "customSecondaryActivity",
+                "office", "hasOwnAddress", "registeredAddress",
+                "contact", "shareCapital", "capital", "currency", "shareClass",
+                "fye", "financialYearEnd", "fyeDate", "fyeMonth", "fyeDay",
+                "directorKycRecords", "directors", "shareholderKycRecords", "shareholders",
+                "hasNomineeShareholders", "nomineeShareholderEntries",
+                "controllers", "additionalControllers", "hasAdditionalControllers",
+                "declaration", "declarationConfirmed", "needNomineeDirector", "step2SubStepIndex",
+                "kycSubmissionRef", "kycSubmittedAt"
+        };
+        for (String k : allowedKeys) {
+            if (body.containsKey(k) && body.get(k) != null) {
+                baseData.put(k, body.get(k));
+            }
+        }
+
+        if (baseData.get("names") instanceof List<?> namesList && !namesList.isEmpty()) {
+            baseData.put("companyName", String.valueOf(namesList.get(0)));
+            if (namesList.size() > 1) baseData.put("alternativeCompanyName1", String.valueOf(namesList.get(1)));
+            if (namesList.size() > 2) baseData.put("alternativeCompanyName2", String.valueOf(namesList.get(2)));
+        }
+
+        String companyName = extractSafeCompanyName(baseData);
+        int uploadedCount = 0;
+        for (String listKey : new String[]{"directorKycRecords", "shareholderKycRecords"}) {
+            Object rawList = baseData.get(listKey);
+            if (rawList instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item instanceof Map<?, ?>) {
+                        @SuppressWarnings("unchecked")
+                        Map<String, Object> rec = (Map<String, Object>) item;
+                        uploadedCount += persistStaffKycDocs(rec, clientId, companyName, tenantId, listKey);
+                        for (String nestedKey : new String[]{"authorizedReps", "ubos"}) {
+                            Object nested = rec.get(nestedKey);
+                            if (nested instanceof List<?> nList) {
+                                for (Object nItem : nList) {
+                                    if (nItem instanceof Map<?, ?>) {
+                                        @SuppressWarnings("unchecked")
+                                        Map<String, Object> nRec = (Map<String, Object>) nItem;
+                                        uploadedCount += persistStaffKycDocs(nRec, clientId, companyName, tenantId, nestedKey);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (baseData.get("directorKycRecords") instanceof List<?> dirKycList) {
+            List<Map<String, Object>> normalizedDirs = new ArrayList<>();
+            for (Object o : dirKycList) {
+                if (o instanceof Map<?, ?> m) {
+                    Map<String, Object> dMap = new HashMap<>();
+                    for (Map.Entry<?, ?> e : m.entrySet()) dMap.put(String.valueOf(e.getKey()), e.getValue());
+                    if (dMap.get("name") == null && dMap.get("fullName") != null) dMap.put("name", dMap.get("fullName"));
+                    normalizedDirs.add(dMap);
+                }
+            }
+            baseData.put("directors", normalizedDirs);
+        }
+
+        if (baseData.get("shareholderKycRecords") instanceof List<?> shKycList) {
+            List<Map<String, Object>> normalizedShs = new ArrayList<>();
+            for (Object o : shKycList) {
+                if (o instanceof Map<?, ?> m) {
+                    Map<String, Object> sMap = new HashMap<>();
+                    for (Map.Entry<?, ?> e : m.entrySet()) sMap.put(String.valueOf(e.getKey()), e.getValue());
+                    if (sMap.get("name") == null && sMap.get("fullName") != null) sMap.put("name", sMap.get("fullName"));
+                    if (sMap.get("type") == null && sMap.get("slotType") != null) {
+                        sMap.put("type", String.valueOf(sMap.get("slotType")).contains("corporate") ? "corporate" : "individual");
+                    }
+                    if (sMap.get("sharePercent") == null && sMap.get("sharePercentage") != null) {
+                        sMap.put("sharePercent", sMap.get("sharePercentage"));
+                    }
+                    normalizedShs.add(sMap);
+                }
+            }
+            baseData.put("shareholders", normalizedShs);
+        }
+
+        baseData.put("lastEditedByStaffAt", System.currentTimeMillis());
+        baseData.put("lastEditedByStaffName", actorName);
+
+        if (reqOpt.isPresent()) {
+            Requirement req = reqOpt.get();
+            req.setData(baseData);
+            req.setUpdatedAt(new Date());
+            requirementRepository.save(req);
+        }
+
+        if (obOpt.isPresent()) {
+            Onboarding ob = obOpt.get();
+            syncStaffUpdatesToOnboarding(ob, baseData, actorName);
+            onboardingRepository.save(ob);
+            if (clientId != null && chatWebSocketHandler != null) {
+                Map<String, Object> event = new HashMap<>();
+                event.put("type", "onboarding_update");
+                event.put("clientId", clientId);
+                event.put("stepKey", "kyc_v2");
+                chatWebSocketHandler.broadcastEvent(event);
+            }
+        }
+
+        ResponseEntity<?> refreshedResp = getApplicationDetails(id);
+        Object refreshedBody = refreshedResp.getStatusCode().is2xxSuccessful() ? refreshedResp.getBody() : null;
+        Map<String, Object> out = new HashMap<>();
+        out.put("success", true);
+        out.put("uploadedDocumentsCount", uploadedCount);
+        out.put("updatedBy", actorName);
+        if (refreshedBody != null) {
+            out.put("application", refreshedBody);
+        }
+        return ResponseEntity.ok(out);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Object stripLargeDataUrlsVal(Object val) {
+        if (val instanceof String s && s.startsWith("data:") && s.length() > 512) {
+            return "[UPLOADED_FILE]";
+        }
+        if (val instanceof Map<?, ?> m) {
+            return stripLargeDataUrlsFromMap(m);
+        }
+        if (val instanceof List<?> list) {
+            List<Object> out = new ArrayList<>();
+            for (Object item : list) {
+                out.add(stripLargeDataUrlsVal(item));
+            }
+            return out;
+        }
+        return val;
+    }
+
+    private Map<String, Object> stripLargeDataUrlsFromMap(Map<?, ?> src) {
+        Map<String, Object> out = new HashMap<>();
+        for (Map.Entry<?, ?> e : src.entrySet()) {
+            out.put(String.valueOf(e.getKey()), stripLargeDataUrlsVal(e.getValue()));
+        }
+        return out;
+    }
+
+    private String extractStaffActorName() {
+        try {
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof UserDetailsImpl ud) {
+                String n = ((ud.getFirstName() != null ? ud.getFirstName() : "") + " " + (ud.getLastName() != null ? ud.getLastName() : "")).trim();
+                return n.isEmpty() ? ud.getUsername() : n;
+            }
+        } catch (Exception ignored) {}
+        return "Staff/Admin";
+    }
+
+    private String extractSafeCompanyName(Map<String, Object> data) {
+        if (data == null) return "Globalisor Entity";
+        if (data.get("names") instanceof List<?> names && !names.isEmpty() && names.get(0) != null) {
+            return String.valueOf(names.get(0)).trim();
+        }
+        if (data.get("companyName") != null && !String.valueOf(data.get("companyName")).trim().isEmpty()) {
+            return String.valueOf(data.get("companyName")).trim();
+        }
+        return "Globalisor Entity";
+    }
+
+    private int persistStaffKycDocs(Map<String, Object> rec, String clientId, String companyName, String tenantId, String category) {
+        int count = 0;
+        String personName = rec.get("fullName") != null ? String.valueOf(rec.get("fullName")).trim() : (rec.get("name") != null ? String.valueOf(rec.get("name")).trim() : "Party");
+        String[][] docFields = {
+                {"idDocDataUrl", "idDocPreviewUrl", "idDocFileName", "idDocMimeType", "idDocumentUrl", "ID Document"},
+                {"addressDocDataUrl", "addressDocPreviewUrl", "addressDocFileName", "addressDocMimeType", "addressProofUrl", "Address Proof"},
+                {"coiDataUrl", "coiPreviewUrl", "coiFileName", "coiMimeType", "coiUrl", "COI / BizFile"},
+                {"maDataUrl", "maPreviewUrl", "maFileName", "maMimeType", "maUrl", "M&A / Constitution"},
+                {"ownershipChartDataUrl", "ownershipChartPreviewUrl", "ownershipChartFileName", "ownershipChartMimeType", "ownershipChartUrl", "Ownership Chart"}
+        };
+
+        for (String[] df : docFields) {
+            String dataKey = df[0];
+            String previewKey = df[1];
+            String nameKey = df[2];
+            String mimeKey = df[3];
+            String urlKey = df[4];
+            String label = df[5];
+
+            Object rawDataUrl = rec.get(dataKey) != null ? rec.get(dataKey) : rec.get(previewKey);
+            if (rawDataUrl == null) continue;
+            String dataUrl = String.valueOf(rawDataUrl);
+            if (!dataUrl.startsWith("data:")) continue;
+
+            try {
+                int commaIdx = dataUrl.indexOf(',');
+                if (commaIdx <= 0) continue;
+                String header = dataUrl.substring(5, commaIdx);
+                String mimeType = header.split(";")[0];
+                if (rec.get(mimeKey) != null) mimeType = String.valueOf(rec.get(mimeKey));
+                String base64 = dataUrl.substring(commaIdx + 1);
+                byte[] bytes = java.util.Base64.getDecoder().decode(base64);
+
+                String fileName = rec.get(nameKey) != null ? String.valueOf(rec.get(nameKey)).trim() : (personName + "_" + label + ".bin");
+                String ext = fileName.contains(".") ? fileName.substring(fileName.lastIndexOf('.') + 1) : "bin";
+                String safeFileName = System.currentTimeMillis() + "_" + fileName.replaceAll("[^a-zA-Z0-9._-]", "_");
+                String blobName = String.format("tenants/%s/clients/%s/kyc/%s", tenantId, clientId, safeFileName);
+
+                boolean uploadedToGcp = false;
+                if (gcpStorageService != null && gcpStorageService.isInitialized()) {
+                    gcpStorageService.uploadFile(blobName, bytes, mimeType);
+                    uploadedToGcp = true;
+                }
+
+                ClientDocument doc = new ClientDocument();
+                doc.setTitle(personName + " - " + label + " (" + fileName + ")");
+                doc.setClientId(clientId);
+                doc.setCompanyName(companyName);
+                doc.setCategory("KYC & Identity");
+                doc.setSubFolder(category);
+                doc.setSuggestedModule("KYC");
+                doc.setOriginalPath(fileName);
+                doc.setFileExtension(ext);
+                doc.setFileSize((long) bytes.length);
+                doc.setTenantId(tenantId);
+                if (uploadedToGcp) {
+                    doc.setGcsBucket(gcpStorageService.getBucketName());
+                    doc.setGcsBlobName(blobName);
+                }
+                doc.setUploadSource("Staff/Admin Application Edit");
+                String now = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date());
+                doc.setUploadDate(now);
+                doc.setDate(now.split(" ")[0]);
+                doc.setStatus("pending_review");
+                ClientDocument saved = clientDocumentRepository.save(doc);
+
+                String resolvedUrl = uploadedToGcp ? ("/api/documents/" + saved.getId() + "/download") : dataUrl;
+                saved.setFile(resolvedUrl);
+                clientDocumentRepository.save(saved);
+
+                rec.put(urlKey, resolvedUrl);
+                rec.remove(dataKey);
+                if (previewKey.equals("idDocPreviewUrl") || previewKey.equals("addressDocPreviewUrl")) {
+                    rec.put(previewKey, resolvedUrl);
+                }
+                count++;
+            } catch (Exception ex) {
+                System.err.println("Failed to persist staff-uploaded KYC doc: " + ex.getMessage());
+            }
+        }
+        return count;
+    }
+
+    @SuppressWarnings("unchecked")
+    private void syncStaffUpdatesToOnboarding(Onboarding ob, Map<String, Object> baseData, String actorName) {
+        if (ob == null || baseData == null) return;
+        if (ob.getDynamicSteps() == null) ob.setDynamicSteps(new HashMap<>());
+
+        Onboarding.OnboardingStep kycV2 = ob.getDynamicSteps().get("kyc_v2");
+        if (kycV2 == null) {
+            kycV2 = new Onboarding.OnboardingStep("kyc_v2", "KYC v2 Complete State");
+            kycV2.setStatus("in_progress");
+            ob.getDynamicSteps().put("kyc_v2", kycV2);
+        }
+        if (kycV2.getData() == null) kycV2.setData(new HashMap<>());
+
+        String[] syncKeys = {
+                "directorKycRecords", "shareholderKycRecords", "directors", "shareholders",
+                "shareCapital", "capital", "fye", "financialYearEnd", "fyeDate", "fyeMonth", "fyeDay",
+                "controllers", "additionalControllers", "hasAdditionalControllers",
+                "hasNomineeShareholders", "nomineeShareholderEntries",
+                "currency", "ordinaryShares", "ordinarySharePrice", "preferenceShares", "preferenceSharePrice", "shareClass",
+                "contact", "names", "companyName", "alternativeCompanyName1", "alternativeCompanyName2",
+                "activities", "primarySsic", "secondarySsic", "primaryActivity", "secondaryActivity",
+                "office", "hasOwnAddress", "registeredAddress", "declaration", "declarationConfirmed"
+        };
+        for (String k : syncKeys) {
+            if (baseData.containsKey(k) && baseData.get(k) != null) {
+                kycV2.getData().put(k, baseData.get(k));
+            }
+        }
+
+        if (baseData.get("directorKycRecords") instanceof List<?> dirs) {
+            if (ob.getStep2DirectorDetails().getData() == null) ob.getStep2DirectorDetails().setData(new HashMap<>());
+            ob.getStep2DirectorDetails().getData().put("list", new ArrayList<>(dirs));
+        }
+        if (baseData.get("shareholderKycRecords") instanceof List<?> shs) {
+            List<Object> inds = new ArrayList<>();
+            List<Object> corps = new ArrayList<>();
+            for (Object o : shs) {
+                if (o instanceof Map<?, ?> m) {
+                    String st = String.valueOf(m.get("slotType") != null ? m.get("slotType") : m.get("type"));
+                    if (st.contains("corporate")) corps.add(m);
+                    else inds.add(m);
+                }
+            }
+            if (ob.getStep3IndividualShareholder().getData() == null) ob.getStep3IndividualShareholder().setData(new HashMap<>());
+            ob.getStep3IndividualShareholder().getData().put("list", inds);
+            if (ob.getStep4CorporateShareholder().getData() == null) ob.getStep4CorporateShareholder().setData(new HashMap<>());
+            ob.getStep4CorporateShareholder().getData().put("list", corps);
+        }
+        if (baseData.get("shareCapital") instanceof Map<?, ?> sc) {
+            if (ob.getStepShareCapital().getData() == null) ob.getStepShareCapital().setData(new HashMap<>());
+            ob.getStepShareCapital().getData().putAll((Map<String, Object>) sc);
+        }
+        String fye = baseData.get("financialYearEnd") != null ? String.valueOf(baseData.get("financialYearEnd"))
+                : (baseData.get("fyeDate") != null ? String.valueOf(baseData.get("fyeDate")) : null);
+        if (fye != null && !fye.isEmpty()) {
+            if (ob.getStep7FinalDeclaration().getData() == null) ob.getStep7FinalDeclaration().setData(new HashMap<>());
+            ob.getStep7FinalDeclaration().getData().put("fye", fye);
+            ob.getStep7FinalDeclaration().getData().put("fyeDate", fye);
+        }
+        ob.setUpdatedAt(System.currentTimeMillis());
+        ob.getAuditLogs().add("Application details edited by " + actorName + " on behalf of client at " + new Date());
+    }
+
     private void putRequirementPaymentFields(Map<String, Object> map, Requirement req) {
         map.put("paymentDecision", req.getPaymentDecision() != null ? req.getPaymentDecision() : "NOT_SET");
         map.put("paymentStatus", req.getPaymentStatus() != null ? req.getPaymentStatus() : "NOT_REQUIRED");
