@@ -45,6 +45,9 @@ public class Invoice {
     private String confirmedBy;
     private Long paidAt;
     private Long emailSentAt;
+    private Integer reminderCount = 0;
+    private Long lastReminderSentAt;
+    private List<ReminderLog> reminderHistory = new ArrayList<>();
     private Long createdAt;
     private String createdBy;
 
@@ -54,5 +57,16 @@ public class Invoice {
         private String serviceName;
         private String description;
         private Double amount = 0.0;
+    }
+
+    @Data
+    @NoArgsConstructor
+    public static class ReminderLog {
+        private Integer reminderNumber;
+        private Long sentAt;
+        private String sentBy;
+        private String recipientEmail;
+        private String message;
+        private boolean overdue;
     }
 }

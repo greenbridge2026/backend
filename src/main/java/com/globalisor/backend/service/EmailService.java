@@ -326,6 +326,202 @@ public class EmailService {
     }
 
     /**
+     * Dispatches a manual payment follow-up / overdue reminder email for an unpaid invoice.
+     */
+    public boolean sendPaymentReminderEmail(
+            String recipientEmail,
+            String clientName,
+            String companyName,
+            String invoiceNumber,
+            String currency,
+            double totalAmount,
+            List<Onboarding.PaymentLineItem> items,
+            String dueDate,
+            String savedPaymentLink,
+            String customMessage,
+            int reminderNumber,
+            boolean overdue,
+            String invoiceId,
+            String tenantId
+    ) {
+        if (recipientEmail == null || recipientEmail.trim().isEmpty()) {
+            logger.warn("Cannot send payment reminder email: recipient email is missing.");
+            return false;
+        }
+
+        String safeName = (clientName != null && !clientName.trim().isEmpty()) ? clientName.trim() : "Valued Client";
+        String safeCompany = (companyName != null && !companyName.trim().isEmpty()) ? companyName.trim() : "Your Company";
+        String safeRef = (invoiceNumber != null && !invoiceNumber.trim().isEmpty()) ? invoiceNumber.trim() : (invoiceId != null ? invoiceId : "INV-PENDING");
+        String safeCurrency = (currency != null && !currency.trim().isEmpty()) ? currency.trim() : "SGD";
+        String formattedTotal = String.format("%s %.2f", safeCurrency, totalAmount);
+        String billingUrl = portalBaseUrl + "/client/portal.html?tab=billing";
+
+        String safeTenantId = (tenantId != null && !tenantId.trim().isEmpty()) ? tenantId.trim() : "globalisor";
+        TenantConfig.PaymentGatewayConfig pg = null;
+        try {
+            if (tenantConfigService != null) {
+                TenantConfig tc = tenantConfigService.getMaskedConfig(safeTenantId);
+                if (tc != null) pg = tc.getPaymentGateway();
+            }
+        } catch (Exception e) {
+            logger.warn("Could not load tenant payment config for {}: {}", safeTenantId, e.getMessage());
+        }
+
+        String provider = (pg != null && pg.getProvider() != null && !pg.getProvider().trim().isEmpty())
+                ? pg.getProvider().trim().toUpperCase()
+                : "WISE";
+        String configuredPaymentUrl = (savedPaymentLink != null && !savedPaymentLink.trim().isEmpty())
+                ? savedPaymentLink.trim()
+                : ((pg != null && pg.getPaymentHandleUrl() != null && !pg.getPaymentHandleUrl().trim().isEmpty())
+                        ? pg.getPaymentHandleUrl().trim()
+                        : "");
+        if ((savedPaymentLink == null || savedPaymentLink.trim().isEmpty())
+                && !configuredPaymentUrl.isEmpty()
+                && (configuredPaymentUrl.contains("wise.com/pay") || configuredPaymentUrl.contains("wise-sandbox.com/pay"))) {
+            String sep = configuredPaymentUrl.contains("?") ? "&" : "?";
+            String encodedDesc = java.net.URLEncoder.encode(safeRef + " - " + safeCompany, StandardCharsets.UTF_8);
+            configuredPaymentUrl = configuredPaymentUrl + sep + "amount=" + String.format(Locale.US, "%.2f", totalAmount)
+                    + "&currency=" + java.net.URLEncoder.encode(safeCurrency, StandardCharsets.UTF_8)
+                    + "&description=" + encodedDesc;
+        }
+        String directPayUrl = !configuredPaymentUrl.isEmpty() ? configuredPaymentUrl : billingUrl;
+        String payNowUen = (pg != null && pg.getPayNowUen() != null) ? pg.getPayNowUen().trim() : "";
+        Map<String, String> bankDetails = (pg != null && pg.getBankDetails() != null) ? pg.getBankDetails() : Collections.emptyMap();
+
+        String subject = (overdue ? "Overdue Payment Reminder #" : "Payment Reminder #")
+                + reminderNumber + ": Invoice " + safeRef + " - " + safeCompany + " (" + formattedTotal + ")";
+
+        StringBuilder rowsHtml = new StringBuilder();
+        StringBuilder rowsText = new StringBuilder();
+        if (items != null) {
+            for (Onboarding.PaymentLineItem it : items) {
+                String sName = escapeHtml(it.getServiceName() != null ? it.getServiceName() : "Service");
+                String sDesc = escapeHtml(it.getDescription() != null ? it.getDescription() : "");
+                String sAmt = String.format("%s %.2f", safeCurrency, it.getAmount() != null ? it.getAmount() : 0.0);
+                rowsHtml.append("<tr>")
+                        .append("<td style=\"padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;\">").append(sName).append("</td>")
+                        .append("<td style=\"padding:10px 12px;border-bottom:1px solid #e2e8f0;color:#475569;\">").append(sDesc.isEmpty() ? "—" : sDesc).append("</td>")
+                        .append("<td style=\"padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;\">").append(sAmt).append("</td>")
+                        .append("</tr>");
+                rowsText.append(" - ").append(it.getServiceName() != null ? it.getServiceName() : "Service").append(": ").append(sAmt).append("\n");
+            }
+        }
+
+        StringBuilder paymentDetailsHtml = new StringBuilder();
+        StringBuilder paymentDetailsText = new StringBuilder();
+        paymentDetailsHtml.append("<div style=\"margin:18px 0;padding:16px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;\">")
+                .append("<div style=\"font-size:12px;font-weight:800;text-transform:uppercase;letter-spacing:0.6px;color:#0f172a;margin-bottom:8px;\">Payment Details (").append(escapeHtml(provider)).append(")</div>")
+                .append("<div style=\"font-size:13px;color:#334155;line-height:1.7;\">");
+        paymentDetailsText.append("Payment Details (").append(provider).append("):\n");
+
+        if (!configuredPaymentUrl.isEmpty()) {
+            String htmlPaymentUrl = escapeHtml(configuredPaymentUrl);
+            paymentDetailsHtml.append("<div><strong>Payment Link:</strong> <a href=\"").append(htmlPaymentUrl).append("\" style=\"color:#2563eb;word-break:break-all;\">").append(htmlPaymentUrl).append("</a></div>");
+            paymentDetailsText.append(" - Payment Link: ").append(configuredPaymentUrl).append("\n");
+        }
+        if (!payNowUen.isEmpty()) {
+            paymentDetailsHtml.append("<div><strong>PayNow UEN:</strong> ").append(escapeHtml(payNowUen)).append("</div>");
+            paymentDetailsText.append(" - PayNow UEN: ").append(payNowUen).append("\n");
+        }
+        for (Map.Entry<String, String> entry : bankDetails.entrySet()) {
+            if (entry.getValue() != null && !entry.getValue().trim().isEmpty()) {
+                String label = entry.getKey().replaceAll("([A-Z])", " $1").trim();
+                label = label.substring(0, 1).toUpperCase() + label.substring(1);
+                paymentDetailsHtml.append("<div><strong>").append(escapeHtml(label)).append(":</strong> ").append(escapeHtml(entry.getValue().trim())).append("</div>");
+                paymentDetailsText.append(" - ").append(label).append(": ").append(entry.getValue().trim()).append("\n");
+            }
+        }
+        paymentDetailsHtml.append("</div></div>");
+
+        String safeCustomMsg = (customMessage != null) ? customMessage.trim() : "";
+        String customMsgBlock = !safeCustomMsg.isEmpty()
+                ? "<div style=\"margin:16px 0;padding:12px 14px;background:" + (overdue ? "#fef2f2" : "#fffbeb")
+                  + ";border:1px solid " + (overdue ? "#fecaca" : "#fde68a")
+                  + ";border-radius:8px;color:" + (overdue ? "#991b1b" : "#92400e")
+                  + ";font-size:13px;line-height:1.55;\"><strong>Message from our team:</strong><br>"
+                  + escapeHtml(safeCustomMsg).replace("\n", "<br>") + "</div>"
+                : "";
+
+        String headerBg = overdue ? "#991b1b" : "#1e293b";
+        String headerKickerColor = overdue ? "#fecaca" : "#fbbf24";
+        String headerKicker = overdue ? "Overdue Payment Follow-Up" : "Friendly Payment Reminder";
+        String introText = overdue
+                ? "This is a gentle reminder (<strong>Reminder #" + reminderNumber + "</strong>) that payment for invoice <strong>" + escapeHtml(safeRef) + "</strong> for <strong>" + escapeHtml(safeCompany) + "</strong> is now <strong>overdue</strong>"
+                  + (dueDate != null && !dueDate.trim().isEmpty() ? " (due on <strong>" + escapeHtml(dueDate.trim()) + "</strong>)." : ".")
+                : "This is a friendly reminder (<strong>Reminder #" + reminderNumber + "</strong>) regarding outstanding invoice <strong>" + escapeHtml(safeRef) + "</strong> for <strong>" + escapeHtml(safeCompany) + "</strong>"
+                  + (dueDate != null && !dueDate.trim().isEmpty() ? ", due on <strong>" + escapeHtml(dueDate.trim()) + "</strong>." : ".");
+
+        String ctaLabel = !configuredPaymentUrl.isEmpty() ? ("Pay Now via " + escapeHtml(provider)) : "Open Billing &amp; Pay Now";
+
+        String htmlBody = "<div style=\"font-family:Inter,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;\">"
+                + "<div style=\"background:" + headerBg + ";padding:24px 28px;color:#ffffff;\">"
+                + "<div style=\"font-size:12px;text-transform:uppercase;letter-spacing:1px;color:" + headerKickerColor + ";font-weight:700;\">" + headerKicker + "</div>"
+                + "<h2 style=\"margin:6px 0 0;font-size:20px;\">Amount Due: " + formattedTotal + "</h2>"
+                + "</div>"
+                + "<div style=\"padding:24px 28px;color:#334155;font-size:14px;line-height:1.6;\">"
+                + "<p>Dear " + escapeHtml(safeName) + ",</p>"
+                + "<p>" + introText + "</p>"
+                + customMsgBlock
+                + (rowsHtml.length() > 0 ? (
+                    "<table style=\"width:100%;border-collapse:collapse;margin:18px 0;border:1px solid #e2e8f0;border-radius:8px;\">"
+                    + "<thead><tr style=\"background:#f8fafc;font-size:11px;text-transform:uppercase;color:#64748b;\">"
+                    + "<th style=\"padding:10px 12px;text-align:left;\">Service</th>"
+                    + "<th style=\"padding:10px 12px;text-align:left;\">Details</th>"
+                    + "<th style=\"padding:10px 12px;text-align:right;\">Amount</th>"
+                    + "</tr></thead>"
+                    + "<tbody>" + rowsHtml + "</tbody>"
+                    + "<tfoot><tr style=\"background:#f8fafc;\">"
+                    + "<td colspan=\"2\" style=\"padding:12px;font-weight:700;color:#0f172a;\">Total Due" + (dueDate != null && !dueDate.trim().isEmpty() ? " (Due by " + escapeHtml(dueDate.trim()) + ")" : "") + "</td>"
+                    + "<td style=\"padding:12px;text-align:right;font-weight:800;font-size:16px;color:" + (overdue ? "#b91c1c" : "#2563eb") + ";\">" + formattedTotal + "</td>"
+                    + "</tr></tfoot>"
+                    + "</table>"
+                ) : "")
+                + paymentDetailsHtml
+                + "<p style=\"margin:24px 0;\">"
+                + "<a href=\"" + escapeHtml(directPayUrl) + "\" style=\"display:inline-block;background:" + (overdue ? "#dc2626" : "#2563eb") + ";color:#ffffff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:8px;\">" + ctaLabel + "</a>"
+                + (!configuredPaymentUrl.isEmpty() ? " &nbsp; <a href=\"" + escapeHtml(billingUrl) + "\" style=\"display:inline-block;background:#f1f5f9;color:#0f172a;text-decoration:none;font-weight:600;padding:12px 18px;border-radius:8px;\">View in Client Portal</a>" : "")
+                + "</p>"
+                + "<p style=\"font-size:12px;color:#64748b;\">If you have already made this payment, please disregard this reminder or reply with your payment reference so we can update your account promptly.</p>"
+                + "<p style=\"font-size:12px;color:#94a3b8;\">Invoice #: " + escapeHtml(safeRef) + (invoiceId != null ? " • Ref: " + escapeHtml(invoiceId) : "") + "</p>"
+                + "</div></div>";
+
+        String textBody = "Dear " + safeName + ",\n\n"
+                + (overdue
+                    ? "This is a reminder (#" + reminderNumber + ") that payment for invoice " + safeRef + " (" + safeCompany + ") is now overdue"
+                    : "This is a friendly reminder (#" + reminderNumber + ") for outstanding invoice " + safeRef + " (" + safeCompany + ")")
+                + (dueDate != null && !dueDate.trim().isEmpty() ? " (Due: " + dueDate.trim() + ").\n\n" : ".\n\n")
+                + (!safeCustomMsg.isEmpty() ? safeCustomMsg + "\n\n" : "")
+                + (rowsText.length() > 0 ? "Service Breakdown:\n" + rowsText : "")
+                + "Total Due: " + formattedTotal + "\n\n"
+                + paymentDetailsText + "\n"
+                + "Pay directly here: " + directPayUrl + "\n"
+                + "Client Portal Billing: " + billingUrl + "\n\n"
+                + "If you have already paid, please disregard this email or reply with your payment reference.\n";
+
+        Map<String, Object> metadata = new HashMap<>();
+        metadata.put("invoiceId", invoiceId);
+        metadata.put("invoiceNumber", safeRef);
+        metadata.put("companyName", safeCompany);
+        metadata.put("totalAmount", formattedTotal);
+        metadata.put("reminderNumber", reminderNumber);
+        metadata.put("overdue", overdue);
+        metadata.put("paymentProvider", provider);
+        metadata.put("paymentLink", directPayUrl);
+        metadata.put("tenantId", safeTenantId);
+
+        return dispatchEmail(
+                recipientEmail.trim(),
+                safeName,
+                subject,
+                htmlBody,
+                textBody,
+                "PAYMENT_REMINDER",
+                safeRef,
+                metadata
+        );
+    }
+
+    /**
      * Formal Step 2 Email: Dispatches incorporation application approval & ACRA document collection request
      * with 1-click magic link authentication for seamless document upload.
      */

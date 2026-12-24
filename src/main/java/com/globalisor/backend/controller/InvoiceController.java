@@ -1,6 +1,7 @@
 package com.globalisor.backend.controller;
 
 import com.globalisor.backend.security.TenantContext;
+import com.globalisor.backend.security.UserDetailsImpl;
 import com.globalisor.backend.model.Invoice;
 import com.globalisor.backend.model.Onboarding;
 import com.globalisor.backend.model.TenantConfig;
@@ -13,6 +14,8 @@ import com.globalisor.backend.service.TenantConfigService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URLEncoder;
@@ -341,6 +344,100 @@ public class InvoiceController {
             invoiceRepository.save(inv);
         }
         return ResponseEntity.ok(Map.of("success", sent, "invoice", inv));
+    }
+
+    @PostMapping("/{id}/send-reminder")
+    public ResponseEntity<?> sendInvoiceReminder(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body) {
+        Optional<Invoice> opt = invoiceRepository.findById(id);
+        if (opt.isEmpty()) return ResponseEntity.notFound().build();
+        Invoice inv = opt.get();
+        String activeTenant = TenantContext.resolveTenantId(httpServletRequest);
+        if (!TenantContext.matchesTenant(inv.getTenantId(), activeTenant)) {
+            return ResponseEntity.status(403).body(Map.of("success", false, "error", "Forbidden: Cross-tenant access denied"));
+        }
+        String statusUpper = inv.getStatus() != null ? inv.getStatus().trim().toUpperCase() : "";
+        if ("PAID".equals(statusUpper) || "CANCELLED".equals(statusUpper)) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Cannot send payment reminder for a paid or cancelled invoice."));
+        }
+        if (inv.getClientEmail() == null || inv.getClientEmail().trim().isEmpty()) {
+            return ResponseEntity.badRequest().body(Map.of("success", false, "error", "Client email is missing on this invoice."));
+        }
+        if (emailService == null) {
+            return ResponseEntity.status(500).body(Map.of("success", false, "error", "Email service is not configured."));
+        }
+
+        String customMessage = body != null ? safeStr(body.get("customMessage")) : "";
+        String sentBy = body != null ? safeStr(body.get("sentBy")) : "";
+        if (sentBy.isEmpty()) {
+            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+            if (auth != null && auth.getPrincipal() instanceof UserDetailsImpl ud) {
+                String fn = ud.getFirstName() != null ? ud.getFirstName().trim() : "";
+                String ln = ud.getLastName() != null ? ud.getLastName().trim() : "";
+                String full = (fn + " " + ln).trim();
+                sentBy = !full.isEmpty() ? full : (ud.getEmail() != null ? ud.getEmail() : "Admin");
+            } else {
+                sentBy = "Admin";
+            }
+        }
+
+        boolean overdue = inv.getDueDate() != null
+                && !inv.getDueDate().trim().isEmpty()
+                && inv.getDueDate().trim().compareTo(LocalDate.now().toString()) < 0;
+        int nextCount = (inv.getReminderCount() != null ? inv.getReminderCount() : 0) + 1;
+
+        List<Onboarding.PaymentLineItem> payItems = new ArrayList<>();
+        if (inv.getItems() != null) {
+            for (Invoice.InvoiceLineItem li : inv.getItems()) {
+                Onboarding.PaymentLineItem p = new Onboarding.PaymentLineItem();
+                p.setServiceName(li.getServiceName());
+                p.setDescription(li.getDescription());
+                p.setAmount(li.getAmount());
+                payItems.add(p);
+            }
+        }
+
+        boolean sent = emailService.sendPaymentReminderEmail(
+                inv.getClientEmail(),
+                inv.getClientName(),
+                inv.getCompanyName(),
+                inv.getInvoiceNumber(),
+                inv.getCurrency(),
+                resolveTotalAmount(inv),
+                payItems,
+                inv.getDueDate(),
+                inv.getPaymentLink(),
+                customMessage,
+                nextCount,
+                overdue,
+                inv.getId(),
+                inv.getTenantId()
+        );
+
+        if (!sent) {
+            return ResponseEntity.status(500).body(Map.of("success", false, "error", "Failed to dispatch payment reminder email."));
+        }
+
+        long now = System.currentTimeMillis();
+        inv.setReminderCount(nextCount);
+        inv.setLastReminderSentAt(now);
+        if (inv.getReminderHistory() == null) {
+            inv.setReminderHistory(new ArrayList<>());
+        }
+        Invoice.ReminderLog log = new Invoice.ReminderLog();
+        log.setReminderNumber(nextCount);
+        log.setSentAt(now);
+        log.setSentBy(sentBy);
+        log.setRecipientEmail(inv.getClientEmail());
+        log.setMessage(customMessage);
+        log.setOverdue(overdue);
+        inv.getReminderHistory().add(log);
+        invoiceRepository.save(inv);
+
+        return ResponseEntity.ok(Map.of(
+                "success", true,
+                "reminderCount", inv.getReminderCount(),
+                "invoice", inv
+        ));
     }
 
     @DeleteMapping("/{id}")
