@@ -2845,6 +2845,7 @@ public class AdminController {
         String notes = body.get("notes") != null ? String.valueOf(body.get("notes")).trim() : "";
         String reqStaffId = body.get("assignedStaffId") != null ? String.valueOf(body.get("assignedStaffId")).trim() : "";
         String reqStaffName = body.get("assignedStaffName") != null ? String.valueOf(body.get("assignedStaffName")).trim() : "";
+        String reqStaffEmail = strVal(body.get("assignedStaffEmail"));
 
         // Extended corporate profile fields
         String incorporationDate = strVal(body.get("incorporationDate"));
@@ -2932,7 +2933,12 @@ public class AdminController {
         // Resolve assigned staff specialist (or auto-assign calling STAFF user)
         String resolvedStaffId = "";
         String resolvedStaffName = reqStaffName;
-        String resolvedStaffEmail = "";
+        String resolvedStaffEmail = reqStaffEmail;
+        Authentication callerAuth = SecurityContextHolder.getContext().getAuthentication();
+        UserDetailsImpl callerDetails = (callerAuth != null && callerAuth.getPrincipal() instanceof UserDetailsImpl ud) ? ud : null;
+        boolean callerIsStaff = callerDetails != null && callerDetails.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_STAFF".equalsIgnoreCase(a.getAuthority()));
+
         if (!reqStaffId.isEmpty()) {
             Optional<User> sOpt = userRepository.findById(reqStaffId);
             if (sOpt.isPresent() && TenantContext.matchesTenant(sOpt.get().getTenantId(), activeTenant)) {
@@ -2942,18 +2948,26 @@ public class AdminController {
                 if (resolvedStaffName.isEmpty()) resolvedStaffName = reqStaffName.isEmpty() ? s.getEmail() : reqStaffName;
                 resolvedStaffEmail = s.getEmail() != null ? s.getEmail() : "";
             }
-        } else {
-            Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-            if (auth != null && auth.getPrincipal() instanceof UserDetailsImpl caller) {
-                boolean callerIsStaff = caller.getAuthorities().stream()
-                        .anyMatch(a -> "ROLE_STAFF".equalsIgnoreCase(a.getAuthority()));
-                if (callerIsStaff) {
-                    resolvedStaffId = caller.getId();
-                    resolvedStaffName = ((caller.getFirstName() != null ? caller.getFirstName() : "") + " " + (caller.getLastName() != null ? caller.getLastName() : "")).trim();
-                    if (resolvedStaffName.isEmpty()) resolvedStaffName = caller.getEmail();
-                    resolvedStaffEmail = caller.getEmail() != null ? caller.getEmail() : "";
-                }
+        }
+        if (resolvedStaffId.isEmpty() && !reqStaffEmail.isEmpty()) {
+            String encStaffEmail = encryptionUtils.encryptQueryable(reqStaffEmail.toLowerCase());
+            Optional<User> sByEmail = userRepository.findByEmail(encStaffEmail);
+            if (sByEmail.isEmpty()) {
+                sByEmail = userRepository.findByEmailIgnoreCase(reqStaffEmail);
             }
+            if (sByEmail.isPresent() && TenantContext.matchesTenant(sByEmail.get().getTenantId(), activeTenant)) {
+                User s = sByEmail.get();
+                resolvedStaffId = s.getId();
+                resolvedStaffName = ((s.getFirstName() != null ? s.getFirstName() : "") + " " + (s.getLastName() != null ? s.getLastName() : "")).trim();
+                if (resolvedStaffName.isEmpty()) resolvedStaffName = reqStaffName.isEmpty() ? s.getEmail() : reqStaffName;
+                resolvedStaffEmail = s.getEmail() != null ? s.getEmail() : "";
+            }
+        }
+        if (resolvedStaffId.isEmpty() && callerIsStaff && callerDetails != null) {
+            resolvedStaffId = callerDetails.getId();
+            resolvedStaffName = ((callerDetails.getFirstName() != null ? callerDetails.getFirstName() : "") + " " + (callerDetails.getLastName() != null ? callerDetails.getLastName() : "")).trim();
+            if (resolvedStaffName.isEmpty()) resolvedStaffName = callerDetails.getEmail();
+            resolvedStaffEmail = callerDetails.getEmail() != null ? callerDetails.getEmail() : "";
         }
 
         String fullName = (firstName + " " + lastName).trim();
@@ -2966,7 +2980,10 @@ public class AdminController {
         client.setPlainPassword(rawPassword);
         client.setCompanyName(companyName);
         client.setPhone(phone);
-        if (!resolvedStaffId.isEmpty()) client.setAssignedStaffId(resolvedStaffId);
+        if (!resolvedStaffId.isEmpty()) {
+            client.setAssignedStaffId(resolvedStaffId);
+            client.setAssignedAt(System.currentTimeMillis());
+        }
         if (!resolvedStaffName.isEmpty()) client.setAssignedStaffName(resolvedStaffName);
         if (!resolvedStaffEmail.isEmpty()) client.setAssignedStaffEmail(resolvedStaffEmail);
         userRepository.save(client);
@@ -2997,7 +3014,14 @@ public class AdminController {
         List<Map<String, Object>> cleanedDirectors = new ArrayList<>();
         for (int i = 0; i < directorsInput.size(); i++) {
             Map<String, Object> dCopy = new HashMap<>(directorsInput.get(i));
-            String personName = strValOrDefault(dCopy.get("fullName"), "Director " + (i + 1));
+            String dName = strValOrDefault(dCopy.get("fullName"), strVal(dCopy.get("name")));
+            String dIdNum = strVal(dCopy.get("idNumber"));
+            String dEmail = strVal(dCopy.get("email"));
+            boolean hasFiles = dCopy.get("idDocDataUrl") != null || dCopy.get("addressDocDataUrl") != null;
+            if (dName.isEmpty() && dIdNum.isEmpty() && dEmail.isEmpty() && !hasFiles) {
+                continue;
+            }
+            String personName = !dName.isEmpty() ? dName : ("Director " + (cleanedDirectors.size() + 1));
             String idDocUrl = persistInlineClientDoc(dCopy.remove("idDocDataUrl"), dCopy.get("idDocFileName"), dCopy.get("idDocMimeType"),
                     "ID / Passport - " + personName, "Passport / NRIC", "Passport / NRIC", clientId, fullName, companyName, reqId, activeTenant);
             if (idDocUrl != null) {
@@ -3013,13 +3037,40 @@ public class AdminController {
                 documentsSaved++;
             }
             dCopy.remove("fileData");
+            // Normalize dual keys so both onboarding views and company-detail excelData views hydrate properly
+            String dirType = strValOrDefault(dCopy.get("directorType"), strValOrDefault(dCopy.get("type"), "Local Resident Director"));
+            boolean isNominee = dirType.toLowerCase().contains("nominee") || Boolean.TRUE.equals(dCopy.get("isNominee"));
+            String dDob = strValOrDefault(dCopy.get("dateOfBirth"), strVal(dCopy.get("dob")));
+            String dExp = strValOrDefault(dCopy.get("expiryDate"), strVal(dCopy.get("passportExpiry")));
+            String dAddr = strValOrDefault(dCopy.get("addr"), strVal(dCopy.get("address")));
+            String dPhone = strValOrDefault(dCopy.get("phone"), strVal(dCopy.get("mobile")));
+            dCopy.put("fullName", personName);
+            dCopy.put("name", personName);
+            dCopy.put("directorType", dirType);
+            dCopy.put("type", dirType);
+            dCopy.put("isNominee", isNominee);
+            dCopy.put("dateOfBirth", dDob);
+            dCopy.put("dob", dDob);
+            dCopy.put("expiryDate", dExp);
+            dCopy.put("passportExpiry", dExp);
+            dCopy.put("addr", dAddr);
+            dCopy.put("address", dAddr);
+            dCopy.put("phone", dPhone);
+            dCopy.put("mobile", dPhone);
             cleanedDirectors.add(dCopy);
         }
 
         List<Map<String, Object>> cleanedShareholders = new ArrayList<>();
         for (int i = 0; i < shareholdersInput.size(); i++) {
             Map<String, Object> sCopy = new HashMap<>(shareholdersInput.get(i));
-            String shName = strValOrDefault(sCopy.get("fullName"), "Shareholder " + (i + 1));
+            String sName = strValOrDefault(sCopy.get("fullName"), strVal(sCopy.get("name")));
+            String sIdNum = strVal(sCopy.get("idNumber"));
+            String sEmail = strVal(sCopy.get("email"));
+            boolean hasFiles = sCopy.get("idDocDataUrl") != null || sCopy.get("addressDocDataUrl") != null;
+            if (sName.isEmpty() && sIdNum.isEmpty() && sEmail.isEmpty() && !hasFiles) {
+                continue;
+            }
+            String shName = !sName.isEmpty() ? sName : ("Shareholder " + (cleanedShareholders.size() + 1));
             String idDocUrl = persistInlineClientDoc(sCopy.remove("idDocDataUrl"), sCopy.get("idDocFileName"), sCopy.get("idDocMimeType"),
                     "ID / BizFile - " + shName, "Passport / NRIC", "Passport / NRIC", clientId, fullName, companyName, reqId, activeTenant);
             if (idDocUrl != null) {
@@ -3035,7 +3086,176 @@ public class AdminController {
                 documentsSaved++;
             }
             sCopy.remove("fileData");
+            String rawShType = strValOrDefault(sCopy.get("type"), "individual").toLowerCase();
+            String normShType = rawShType.contains("corp") ? "Corporate" : "Individual";
+            String sAddr = strValOrDefault(sCopy.get("addr"), strVal(sCopy.get("address")));
+            String sPhone = strValOrDefault(sCopy.get("phone"), strVal(sCopy.get("mobile")));
+            String sShares = strValOrDefault(sCopy.get("shares"), strVal(sCopy.get("numberOfShares")));
+            String sPct = strValOrDefault(sCopy.get("sharePercentage"), strVal(sCopy.get("percentage")));
+            String sClass = strValOrDefault(sCopy.get("shareClass"), shareClass);
+            double sharesNum = parseDoubleSafe(sShares);
+            boolean isPref = sClass.toLowerCase().contains("pref") && !sClass.toLowerCase().contains("ord");
+            sCopy.put("fullName", shName);
+            sCopy.put("name", shName);
+            sCopy.put("type", normShType);
+            sCopy.put("addr", sAddr);
+            sCopy.put("address", sAddr);
+            sCopy.put("phone", sPhone);
+            sCopy.put("mobile", sPhone);
+            sCopy.put("shares", sShares);
+            sCopy.put("numberOfShares", sShares);
+            sCopy.put("ordinaryShares", isPref ? 0 : sharesNum);
+            sCopy.put("preferenceShares", isPref ? sharesNum : 0);
+            sCopy.put("shareClass", sClass);
+            sCopy.put("sharePercentage", sPct);
+            sCopy.put("percentage", sPct);
+            sCopy.put("currency", strValOrDefault(sCopy.get("currency"), shareCurrency));
+            if (sCopy.get("consideration") == null && sharesNum > 0) {
+                sCopy.put("consideration", sharesNum);
+            }
+            if (!incorporationDate.isEmpty() && strVal(sCopy.get("dateEntered")).isEmpty()) {
+                sCopy.put("dateEntered", incorporationDate);
+            }
+            sCopy.put("status", "Active");
             cleanedShareholders.add(sCopy);
+        }
+
+        List<Map<String, Object>> excelSecretaries = new ArrayList<>();
+        for (Map<String, Object> sec : secretariesInput) {
+            String secName = strValOrDefault(sec.get("name"), strVal(sec.get("fullName")));
+            if (secName.isEmpty()) continue;
+            Map<String, Object> sCopy = new HashMap<>(sec);
+            String sPhone = strValOrDefault(sec.get("phone"), strVal(sec.get("mobile")));
+            String sQual = strValOrDefault(sec.get("qualification"), strVal(sec.get("acraNo")));
+            String sAddr = strValOrDefault(sec.get("address"), strVal(sec.get("addr")));
+            sCopy.put("name", secName);
+            sCopy.put("mobile", sPhone);
+            sCopy.put("phone", sPhone);
+            sCopy.put("qualification", sQual);
+            sCopy.put("acraNo", sQual);
+            sCopy.put("address", sAddr);
+            sCopy.put("status", "Active");
+            excelSecretaries.add(sCopy);
+        }
+
+        boolean auditExempt = false;
+        List<Map<String, Object>> excelAuditors = new ArrayList<>();
+        for (Map<String, Object> aud : auditorsInput) {
+            boolean isEx = Boolean.TRUE.equals(aud.get("exempt")) || "true".equalsIgnoreCase(strVal(aud.get("exempt")));
+            String firmName = strVal(aud.get("firmName"));
+            if (isEx && firmName.isEmpty()) {
+                auditExempt = true;
+                continue;
+            }
+            if (firmName.isEmpty()) continue;
+            Map<String, Object> aCopy = new HashMap<>(aud);
+            aCopy.put("firmName", firmName);
+            aCopy.put("uen", strValOrDefault(aud.get("regNo"), strVal(aud.get("uen"))));
+            aCopy.put("appointmentDate", strVal(aud.get("appointmentDate")));
+            aCopy.put("notes", strVal(aud.get("notes")));
+            excelAuditors.add(aCopy);
+        }
+
+        // Build shareholding percentage lookup by lowercase name
+        Map<String, String> shPctByName = new HashMap<>();
+        for (Map<String, Object> s : cleanedShareholders) {
+            String key = strVal(s.get("name")).toLowerCase();
+            String pct = strVal(s.get("percentage"));
+            if (!key.isEmpty() && !pct.isEmpty()) shPctByName.put(key, pct);
+        }
+
+        List<Map<String, Object>> excelControllers = new ArrayList<>();
+        Set<String> seenControllers = new LinkedHashSet<>();
+        for (Map<String, Object> c : controllersInput) {
+            String cName = strValOrDefault(c.get("fullName"), strVal(c.get("name")));
+            if (cName.isEmpty()) continue;
+            String key = cName.toLowerCase();
+            seenControllers.add(key);
+            Map<String, Object> cCopy = new HashMap<>(c);
+            String cAddr = strValOrDefault(c.get("addr"), strVal(c.get("address")));
+            String cBasis = strValOrDefault(c.get("controlBasis"), strValOrDefault(c.get("remarks"), ">25% Shareholding"));
+            String cPhone = strValOrDefault(c.get("mobile"), strVal(c.get("phone")));
+            cCopy.put("name", cName);
+            cCopy.put("fullName", cName);
+            cCopy.put("address", cAddr);
+            cCopy.put("addr", cAddr);
+            cCopy.put("mobile", cPhone);
+            cCopy.put("controlBasis", cBasis);
+            cCopy.put("remarks", cBasis);
+            if (!incorporationDate.isEmpty() && strVal(cCopy.get("dateOfEntry")).isEmpty()) {
+                cCopy.put("dateOfEntry", incorporationDate);
+            }
+            if (strVal(cCopy.get("ownershipPercentage")).isEmpty() && shPctByName.containsKey(key)) {
+                cCopy.put("ownershipPercentage", shPctByName.get(key));
+            }
+            excelControllers.add(cCopy);
+        }
+        for (Map<String, Object> d : cleanedDirectors) {
+            boolean isCtrl = Boolean.TRUE.equals(d.get("isController")) || "true".equalsIgnoreCase(strVal(d.get("isController")));
+            if (!isCtrl) continue;
+            String dName = strVal(d.get("name"));
+            String key = dName.toLowerCase();
+            if (dName.isEmpty() || seenControllers.contains(key)) continue;
+            seenControllers.add(key);
+            Map<String, Object> cCopy = new HashMap<>();
+            cCopy.put("name", dName);
+            cCopy.put("fullName", dName);
+            cCopy.put("idNumber", strVal(d.get("idNumber")));
+            cCopy.put("nationality", strVal(d.get("nationality")));
+            cCopy.put("dob", strVal(d.get("dob")));
+            cCopy.put("email", strVal(d.get("email")));
+            cCopy.put("mobile", strVal(d.get("mobile")));
+            cCopy.put("address", strVal(d.get("address")));
+            cCopy.put("addr", strVal(d.get("address")));
+            cCopy.put("controlBasis", "Significant Influence / Control");
+            cCopy.put("remarks", "Director marked as Registrable Controller");
+            cCopy.put("dateOfEntry", strValOrDefault(d.get("appointmentDate"), incorporationDate));
+            if (shPctByName.containsKey(key)) {
+                cCopy.put("ownershipPercentage", shPctByName.get(key));
+            }
+            excelControllers.add(cCopy);
+        }
+
+        List<Map<String, Object>> excelAllotments = new ArrayList<>();
+        for (int i = 0; i < cleanedShareholders.size(); i++) {
+            Map<String, Object> s = cleanedShareholders.get(i);
+            double sharesNum = parseDoubleSafe(s.get("shares"));
+            if (sharesNum <= 0) continue;
+            Map<String, Object> allot = new HashMap<>();
+            allot.put("applicationDate", incorporationDate);
+            allot.put("allotmentDate", incorporationDate);
+            allot.put("applicantName", strVal(s.get("name")));
+            allot.put("shareClass", strValOrDefault(s.get("shareClass"), shareClass));
+            allot.put("sharesApplied", sharesNum);
+            allot.put("currency", strValOrDefault(s.get("currency"), shareCurrency));
+            allot.put("depositAmount", sharesNum);
+            allot.put("allottedAmount", sharesNum);
+            allot.put("certNumber", String.valueOf(i + 1));
+            allot.put("status", "Active");
+            allot.put("isStrikeout", false);
+            excelAllotments.add(allot);
+        }
+
+        List<Map<String, Object>> excelAmlData = new ArrayList<>();
+        Set<String> seenAmlNames = new LinkedHashSet<>();
+        for (Map<String, Object> d : cleanedDirectors) {
+            String n = strVal(d.get("name"));
+            if (!n.isEmpty() && seenAmlNames.add(n.toLowerCase())) {
+                excelAmlData.add(blankAmlRow(n));
+            }
+        }
+        for (Map<String, Object> s : cleanedShareholders) {
+            if ("Corporate".equalsIgnoreCase(strVal(s.get("type")))) continue;
+            String n = strVal(s.get("name"));
+            if (!n.isEmpty() && seenAmlNames.add(n.toLowerCase())) {
+                excelAmlData.add(blankAmlRow(n));
+            }
+        }
+        for (Map<String, Object> c : excelControllers) {
+            String n = strVal(c.get("name"));
+            if (!n.isEmpty() && seenAmlNames.add(n.toLowerCase())) {
+                excelAmlData.add(blankAmlRow(n));
+            }
         }
 
         List<Map<String, Object>> savedDocRefs = new ArrayList<>();
@@ -3057,12 +3277,51 @@ public class AdminController {
             }
         }
 
+        String displayCompanyType = formatCompanyType(entityType);
+        String combinedPrimary = combineSsic(primaryActivityCode, primaryActivity);
+        String combinedSecondary = combineSsic(secondaryActivityCode, secondaryActivity);
+
+        Map<String, Object> excelData = new HashMap<>();
+        excelData.put("companyName", companyName);
+        excelData.put("uen", uen);
+        excelData.put("companyType", displayCompanyType);
+        excelData.put("countryOfIncorporation", jurisdiction);
+        excelData.put("incorporationDate", incorporationDate);
+        excelData.put("dateOfIncorporation", incorporationDate);
+        excelData.put("primaryActivity", combinedPrimary);
+        excelData.put("secondaryActivity", combinedSecondary);
+        excelData.put("registeredOfficeAddress", registeredAddress);
+        excelData.put("fye", fye);
+        excelData.put("lastAgmDate", "");
+        excelData.put("annualReturnDate", "");
+        excelData.put("xbrlPrepared", "NA");
+        excelData.put("directors", cleanedDirectors);
+        excelData.put("secretaries", excelSecretaries);
+        excelData.put("auditors", excelAuditors);
+        excelData.put("members", cleanedShareholders);
+        excelData.put("shareholders", cleanedShareholders);
+        excelData.put("controllers", excelControllers);
+        excelData.put("allotments", excelAllotments);
+        excelData.put("transfers", Collections.emptyList());
+        excelData.put("rons", Collections.emptyList());
+        excelData.put("amlData", excelAmlData);
+        excelData.put("auditExempt", auditExempt);
+
+        Map<String, Object> officeMap = new HashMap<>();
+        officeMap.put("fullAddress", registeredAddress);
+        officeMap.put("address", registeredAddress);
+        officeMap.put("streetName", addressStreet);
+        officeMap.put("unitNo", addressUnit);
+        officeMap.put("postalCode", addressPostalCode);
+
         data.put("companyName", companyName);
         data.put("names", Collections.singletonList(companyName));
         data.put("entityType", entityType);
         data.put("jurisdiction", jurisdiction);
+        data.put("countryOfIncorporation", jurisdiction);
         data.put("uen", uen);
         data.put("incorporationDate", incorporationDate);
+        data.put("dateOfIncorporation", incorporationDate);
         data.put("companyStatus", companyStatus);
         data.put("fye", fye);
         data.put("financialYearEnd", fye);
@@ -3072,6 +3331,7 @@ public class AdminController {
         data.put("secondaryActivityCode", secondaryActivityCode);
         data.put("secondaryActivity", secondaryActivity);
         data.put("registeredAddress", registeredAddress);
+        data.put("office", officeMap);
         data.put("addressStreet", addressStreet);
         data.put("addressUnit", addressUnit);
         data.put("addressPostalCode", addressPostalCode);
@@ -3092,13 +3352,14 @@ public class AdminController {
             data.put("shareholders", cleanedShareholders);
             data.put("shareholderKycRecords", cleanedShareholders);
         }
-        if (!secretariesInput.isEmpty()) data.put("secretaries", secretariesInput);
+        if (!excelSecretaries.isEmpty()) data.put("secretaries", excelSecretaries);
         if (!auditorsInput.isEmpty()) data.put("auditors", auditorsInput);
-        if (!controllersInput.isEmpty()) {
-            data.put("controllers", controllersInput);
-            data.put("additionalControllers", controllersInput);
+        if (!excelControllers.isEmpty()) {
+            data.put("controllers", excelControllers);
+            data.put("additionalControllers", excelControllers);
         }
         if (!savedDocRefs.isEmpty()) data.put("uploadedDocuments", savedDocRefs);
+        data.put("excelData", excelData);
         data.put("notes", notes);
         data.put("contact", contactMap);
         data.put("applicationReferenceNo", appRef);
@@ -3106,7 +3367,7 @@ public class AdminController {
         req.setUpdatedAt(new Date());
         requirementRepository.save(req);
 
-        // Auto-initialize KYC
+        // Auto-initialize KYC (populate from uploaded director/shareholder KYC if available)
         Kyc kyc = new Kyc();
         kyc.setId("KYC-" + System.currentTimeMillis());
         kyc.setClientId(client.getId());
@@ -3115,10 +3376,27 @@ public class AdminController {
         kyc.setIdType("Passport / NRIC");
         kyc.setIdNum("Pending Submission");
         kyc.setNation(jurisdiction);
-        kyc.setStatus("pending");
+        kyc.setStatus(documentsSaved > 0 ? "submitted" : "pending");
+        Map<String, Object> primaryKycPerson = null;
+        for (Map<String, Object> d : cleanedDirectors) {
+            if (!strVal(d.get("idNumber")).isEmpty()) { primaryKycPerson = d; break; }
+        }
+        if (primaryKycPerson == null) {
+            for (Map<String, Object> s : cleanedShareholders) {
+                if (!strVal(s.get("idNumber")).isEmpty()) { primaryKycPerson = s; break; }
+            }
+        }
+        if (primaryKycPerson != null) {
+            kyc.setName(strValOrDefault(primaryKycPerson.get("name"), fullName));
+            kyc.setIdType(strValOrDefault(primaryKycPerson.get("idType"), "Passport / NRIC"));
+            kyc.setIdNum(strVal(primaryKycPerson.get("idNumber")));
+            kyc.setNation(strValOrDefault(primaryKycPerson.get("nationality"), jurisdiction));
+        }
         kyc.setRisk("Low");
         kyc.setLastUpdated(System.currentTimeMillis());
-        kyc.getAuditLogs().add("KYC profile initialized on client creation.");
+        kyc.getAuditLogs().add(documentsSaved > 0
+                ? ("KYC profile initialized with " + documentsSaved + " uploaded document(s).")
+                : "KYC profile initialized on client creation.");
         kycRepository.save(kyc);
 
         // Auto-initialize Compliance
@@ -3237,7 +3515,7 @@ public class AdminController {
         response.put("assignedStaffName", !resolvedStaffName.isEmpty() ? resolvedStaffName : "Unassigned");
         response.put("loginUrl", "/login.html");
         response.put("onboardingUrl", onboardingUrl);
-        response.put("companyDetailUrl", "/admin/company-detail.html?id=" + client.getId());
+        response.put("companyDetailUrl", "/admin/company-detail.html?clientId=" + client.getId());
         response.put("documentsSaved", documentsSaved);
         response.put("emailSent", emailSent);
 
@@ -3301,7 +3579,9 @@ public class AdminController {
             doc.setOriginalPath(fileName);
             doc.setCategory(category);
             doc.setDocumentType(docType);
-            doc.setStatus("approved");
+            String catLower = category != null ? category.toLowerCase() : "";
+            doc.setSuggestedModule((catLower.contains("passport") || catLower.contains("nric") || catLower.contains("address")) ? "KYC" : "Company");
+            doc.setStatus("Verified");
             doc.setUploadSource("Admin/Staff Add Client");
             doc.setDate(java.time.LocalDate.now().toString());
             doc.setUploadDate(java.time.LocalDate.now().toString());
@@ -3332,6 +3612,54 @@ public class AdminController {
         } catch (Exception e) {
             return defaultVal;
         }
+    }
+
+    private double parseDoubleSafe(Object val) {
+        if (val == null) return 0.0;
+        if (val instanceof Number n) return n.doubleValue();
+        try {
+            String cleaned = String.valueOf(val).replaceAll("[^0-9.-]", "").trim();
+            return cleaned.isEmpty() ? 0.0 : Double.parseDouble(cleaned);
+        } catch (Exception e) {
+            return 0.0;
+        }
+    }
+
+    private String combineSsic(String code, String desc) {
+        String c = code != null ? code.trim() : "";
+        String d = desc != null ? desc.trim() : "";
+        if (!c.isEmpty() && !d.isEmpty()) return c + " - " + d;
+        return !c.isEmpty() ? c : d;
+    }
+
+    private String formatCompanyType(String entityType) {
+        if (entityType == null || entityType.isBlank()) return "Private Company Limited by Shares";
+        return switch (entityType.trim().toLowerCase()) {
+            case "private_limited" -> "Private Company Limited by Shares";
+            case "exempt_private_company" -> "Exempt Private Company";
+            case "sole_proprietorship" -> "Sole Proprietorship";
+            case "llp" -> "Limited Liability Partnership";
+            case "foreign_branch" -> "Foreign Branch";
+            case "public_limited" -> "Public Company Limited by Shares";
+            case "vcc" -> "Variable Capital Company";
+            default -> entityType.trim();
+        };
+    }
+
+    private Map<String, Object> blankAmlRow(String name) {
+        Map<String, Object> row = new HashMap<>();
+        row.put("name", name);
+        row.put("aml1", "");
+        row.put("aml2", "");
+        row.put("aml3", "");
+        row.put("cdd1", "");
+        row.put("cdd2", "");
+        row.put("cdd3", "");
+        row.put("googleSearch", "");
+        row.put("nextAml", "");
+        row.put("nextCdd", "");
+        row.put("bankStatement", "");
+        return row;
     }
 
     @PostMapping("/admin/clients/bulk-import")
